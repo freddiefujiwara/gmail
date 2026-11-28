@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Gmail ステージング｜ログイン確認</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1b2635; background: #f3f6fa; }
+    body { margin: 0; padding: 1.25rem; }
+    main { max-width: 34rem; margin: clamp(1rem, 8vh, 5rem) auto; padding: clamp(1rem, 4vw, 2rem); border: 1px solid #d7dfea; border-radius: 1rem; background: white; }
+    h1 { margin: .35rem 0 1rem; font-size: clamp(1.3rem, 4vw, 1.75rem); }
+    p { line-height: 1.65; }
+    .tag { color: #3c4d65; font-size: .8rem; font-weight: 700; }
+    #status { min-height: 3.3em; color: #264065; font-weight: 600; }
+    #status[data-state="success"] { color: #146438; }
+    #status[data-state="error"] { color: #a12125; }
+  </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <main>
+    <span class="tag">STAGING • 認証テスト専用</span>
+    <h1>Googleログインを確認</h1>
+    <p>下のボタンからGoogleアカウントを選んでください。送受信は行わず、ログインとセッションの有効性だけを確認します。</p>
+    <div id="google-button"></div>
+    <p id="status" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
+    <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
+  </main>
+  <script>
+    (() => {
+      const clientId = '728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com';
+      const endpoint = 'https://script.google.com/macros/s/AKfycbyHWWeIjv6FjcQtxoHXPB1oYNxEv8o-Wu2Z4kuSQU1QU1ldsavN5_BfiI-aiTcmjRic1g/exec';
+      const status = document.getElementById('status');
+      let active = 0;
+
+      function display(message, state = '') {
+        status.textContent = message;
+        status.dataset.state = state;
+      }
+
+      async function post(body) {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify(body),
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!response.ok) throw new Error('Unexpected response');
+        return response.json();
+      }
+
+      async function check(response) {
+        if (typeof response?.credential !== 'string' || !response.credential) return;
+        const attempt = ++active;
+        display('ステージングで認証を確認中…');
+        try {
+          const issued = await post({ action: 'exchange_session', idToken: response.credential });
+          if (attempt !== active) return;
+          if (issued?.ok !== true || typeof issued.sessionToken !== 'string') {
+            display('ステージングがログインを拒否しました。許可アカウントと設定を確認してください。', 'error');
+            return;
+          }
+          const result = await post({ action: 'validate_session', sessionToken: issued.sessionToken });
+          if (attempt !== active) return;
+          if (result?.ok !== true) {
+            display('セッションの確認に失敗しました。', 'error');
+            return;
+          }
+          display('ステージングのログイン確認に成功しました。', 'success');
+        } catch {
+          if (attempt === active) display('通信に失敗しました。このブラウザからステージングに接続できるか確認してください。', 'error');
+        }
+      }
+
+      addEventListener('load', () => {
+        const gis = window.google?.accounts?.id;
+        if (!gis) {
+          display('Googleのログインボタンを読み込めませんでした。', 'error');
+          return;
+        }
+        gis.initialize({ client_id: clientId, callback: check, auto_select: false });
+        gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', locale: 'ja' });
+        display('Googleアカウントを選んでください。');
+      });
+    })();
+  </script>
+</body>
+</html>

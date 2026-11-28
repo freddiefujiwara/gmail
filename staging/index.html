@@ -37,6 +37,14 @@
     .meta { color: var(--muted); }
     .error { color: var(--error); }
     .google-login-button { margin: 16px 0 8px; }
+    [hidden] { display: none !important; }
+    fieldset { padding: 0; margin: 0 0 16px; border: 0; }
+    label { display: block; margin-bottom: 12px; }
+    input, textarea { display: block; width: 100%; max-width: 640px; margin-top: 4px; padding: 8px;
+      border: 1px solid var(--border); border-radius: 8px; color: var(--text);
+      background: var(--surface-elevated); font: inherit; font-size: 16px; }
+    textarea { min-height: 9rem; resize: vertical; }
+    dd { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
     @media (max-width: 700px) {
       .layout { padding: 12px; }
       .header { flex-direction: column; align-items: stretch; }
@@ -63,6 +71,29 @@
         <div id="google-button" class="google-login-button"></div>
         <p id="status" class="meta" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
         <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
+      </section>
+      <section id="compose" class="table-wrap auth-gate" hidden>
+        <h2 class="section-title">メール作成の確認</h2>
+        <p class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
+        <form id="draft-form">
+          <fieldset id="draft-fields">
+            <label>宛先 <input id="draft-to" type="email" required maxlength="254" inputmode="email"></label>
+            <label>件名 <input id="draft-subject" required maxlength="160"></label>
+            <label>本文 <textarea id="draft-message" required maxlength="4000"></textarea></label>
+            <button type="submit" class="theme-toggle">送信前に確認</button>
+          </fieldset>
+        </form>
+        <div id="draft-review" hidden>
+          <h3 class="section-title">入力内容を確認</h3>
+          <dl>
+            <dt>宛先</dt><dd id="review-to"></dd>
+            <dt>件名</dt><dd id="review-subject"></dd>
+            <dt>本文</dt><dd id="review-message"></dd>
+          </dl>
+          <button id="draft-back" class="theme-toggle" type="button">編集に戻る</button>
+          <button id="draft-confirm" class="theme-toggle" type="button">送信をシミュレーション</button>
+        </div>
+        <p id="compose-status" class="meta" role="status" aria-live="polite"></p>
       </section>
     </main>
   </div>
@@ -110,9 +141,97 @@
         return response.json();
       }
 
+      const get = id => document.getElementById(id);
+      const compose = get('compose');
+      const form = get('draft-form');
+      const fields = get('draft-fields');
+      const review = get('draft-review');
+      const confirmButton = get('draft-confirm');
+      const backButton = get('draft-back');
+      const composeStatus = get('compose-status');
+      let composeSession;
+      let prepared;
+
+      function showComposeStatus(text, failed = false) {
+        composeStatus.textContent = text;
+        composeStatus.className = failed ? 'error' : 'meta';
+      }
+      function clearReview() {
+        prepared = undefined;
+        review.hidden = true;
+        form.hidden = false;
+        for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = '';
+      }
+      function clearCompose() {
+        composeSession = undefined;
+        compose.hidden = true;
+        fields.disabled = false;
+        confirmButton.disabled = backButton.disabled = false;
+        form.reset();
+        clearReview();
+        showComposeStatus('');
+      }
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!composeSession || fields.disabled) return;
+        const current = composeSession;
+        const draft = { to: get('draft-to').value.trim(), subject: get('draft-subject').value.trim(),
+          message: get('draft-message').value };
+        fields.disabled = true;
+        showComposeStatus('入力内容を確認中…');
+        try {
+          const result = await post({ action: 'prepare_compose', sessionToken: current, ...draft });
+          if (current !== composeSession) return;
+          if (result?.ok !== true || result.mode !== 'preview' || typeof result.confirmation !== 'string') {
+            showComposeStatus('確認できませんでした。入力内容またはログイン状態を確認してください。', true);
+            return;
+          }
+          prepared = { draft, confirmation: result.confirmation };
+          for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = draft[name];
+          form.hidden = true;
+          review.hidden = false;
+          showComposeStatus('');
+          backButton.focus();
+        } catch {
+          if (current === composeSession) showComposeStatus('通信に失敗しました。', true);
+        } finally {
+          if (current === composeSession) fields.disabled = false;
+        }
+      });
+      backButton.addEventListener('click', () => {
+        clearReview();
+        showComposeStatus('');
+        get('draft-to').focus();
+      });
+      confirmButton.addEventListener('click', async () => {
+        if (!composeSession || !prepared || confirmButton.disabled) return;
+        const current = composeSession;
+        confirmButton.disabled = backButton.disabled = true;
+        showComposeStatus('確認中…');
+        try {
+          const result = await post({ action: 'confirm_compose', sessionToken: current,
+            ...prepared.draft, confirmation: prepared.confirmation });
+          if (current !== composeSession) return;
+          clearReview();
+          if (result?.ok !== true || result.mode !== 'preview' || result.sent !== false) {
+            showComposeStatus('確認が無効です。入力内容をもう一度確認してください。', true);
+            return;
+          }
+          form.reset();
+          showComposeStatus('送信の確認に成功しました。実際のメールは送信していません。');
+        } catch {
+          if (current === composeSession) showComposeStatus('通信に失敗しました。', true);
+        } finally {
+          if (current === composeSession) confirmButton.disabled = backButton.disabled = false;
+        }
+      });
+      addEventListener('pagehide', () => { active++; clearCompose(); });
+
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
         const attempt = ++active;
+        clearCompose();
         display('ステージングで認証を確認中…');
         try {
           const issued = await post({ action: 'exchange_session', idToken: response.credential });
@@ -128,6 +247,13 @@
             return;
           }
           display('ステージングのログイン確認に成功しました。', 'success');
+          try {
+            const config = await post({ action: 'compose_status', sessionToken: issued.sessionToken });
+            if (attempt === active && config?.ok === true && config.mode === 'preview') {
+              composeSession = issued.sessionToken;
+              compose.hidden = false;
+            }
+          } catch { /* The login status is independent of the compose preview. */ }
         } catch {
           if (attempt === active) display('通信に失敗しました。このブラウザからステージングに接続できるか確認してください。', 'error');
         }

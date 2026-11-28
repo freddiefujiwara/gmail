@@ -74,7 +74,7 @@
       </section>
       <section id="compose" class="table-wrap auth-gate" hidden>
         <h2 class="section-title">メール作成の確認</h2>
-        <p class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
+        <p id="compose-mode-note" class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
         <form id="draft-form">
           <fieldset id="draft-fields">
             <label>宛先 <input id="draft-to" type="email" required maxlength="254" inputmode="email"></label>
@@ -90,6 +90,7 @@
             <dt>件名</dt><dd id="review-subject"></dd>
             <dt>本文</dt><dd id="review-message"></dd>
           </dl>
+          <p id="send-review-warning" class="error" hidden>下のボタンを押すと、実際にメールが1通送信されます。</p>
           <button id="draft-back" class="theme-toggle" type="button">編集に戻る</button>
           <button id="draft-confirm" class="theme-toggle" type="button">送信をシミュレーション</button>
         </div>
@@ -150,7 +151,24 @@
       const backButton = get('draft-back');
       const composeStatus = get('compose-status');
       let composeSession;
+      let composeMode;
       let prepared;
+
+      function setComposeMode(mode) {
+        composeMode = mode;
+        const isSend = mode === 'send';
+        get('compose-mode-note').textContent = isSend
+          ? '実送信テストです。Apps Scriptで許可した宛先1件にだけ送信できます。'
+          : '架空の宛先・件名・本文でお試しください。この画面からメールは送られません。';
+        get('send-review-warning').hidden = !isSend;
+        confirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
+      }
+
+      function holdAfterUnconfirmedDelivery() {
+        clearReview();
+        fields.disabled = true;
+        showComposeStatus('送信結果を確認できませんでした。再送せず、Gmailの「送信済み」を確認してください。', true);
+      }
 
       function showComposeStatus(text, failed = false) {
         composeStatus.textContent = text;
@@ -164,6 +182,7 @@
       }
       function clearCompose() {
         composeSession = undefined;
+        setComposeMode(undefined);
         compose.hidden = true;
         fields.disabled = false;
         confirmButton.disabled = backButton.disabled = false;
@@ -176,6 +195,7 @@
         event.preventDefault();
         if (!composeSession || fields.disabled) return;
         const current = composeSession;
+        const mode = composeMode;
         const draft = { to: get('draft-to').value.trim(), subject: get('draft-subject').value.trim(),
           message: get('draft-message').value };
         fields.disabled = true;
@@ -183,11 +203,13 @@
         try {
           const result = await post({ action: 'prepare_compose', sessionToken: current, ...draft });
           if (current !== composeSession) return;
-          if (result?.ok !== true || result.mode !== 'preview' || typeof result.confirmation !== 'string') {
-            showComposeStatus('確認できませんでした。入力内容またはログイン状態を確認してください。', true);
+          if (result?.ok !== true || result.mode !== mode || typeof result.confirmation !== 'string') {
+            showComposeStatus(result?.error === 'recipient_not_allowed'
+              ? '許可されたテスト宛先を入力してください。'
+              : '確認できませんでした。入力内容またはログイン状態を確認してください。', true);
             return;
           }
-          prepared = { draft, confirmation: result.confirmation };
+          prepared = { draft, confirmation: result.confirmation, mode };
           for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = draft[name];
           form.hidden = true;
           review.hidden = false;
@@ -205,8 +227,9 @@
         get('draft-to').focus();
       });
       confirmButton.addEventListener('click', async () => {
-        if (!composeSession || !prepared || confirmButton.disabled) return;
+        if (!composeSession || !prepared || confirmButton.disabled || prepared.mode !== composeMode) return;
         const current = composeSession;
+        const { mode } = prepared;
         confirmButton.disabled = backButton.disabled = true;
         showComposeStatus('確認中…');
         try {
@@ -214,6 +237,17 @@
             ...prepared.draft, confirmation: prepared.confirmation });
           if (current !== composeSession) return;
           clearReview();
+          if (mode === 'send') {
+            if (result?.ok === true && result.mode === 'send' && result.sent === true) {
+              form.reset();
+              showComposeStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : 'テストメールを送信しました。');
+            } else if (['confirmation_required', 'recipient_not_allowed', 'invalid_draft', 'busy'].includes(result?.error)) {
+              showComposeStatus('今回は送信していません。入力内容をもう一度確認してください。', true);
+            } else {
+              holdAfterUnconfirmedDelivery();
+            }
+            return;
+          }
           if (result?.ok !== true || result.mode !== 'preview' || result.sent !== false) {
             showComposeStatus('確認が無効です。入力内容をもう一度確認してください。', true);
             return;
@@ -221,7 +255,10 @@
           form.reset();
           showComposeStatus('送信の確認に成功しました。実際のメールは送信していません。');
         } catch {
-          if (current === composeSession) showComposeStatus('通信に失敗しました。', true);
+          if (current === composeSession) {
+            if (mode === 'send') holdAfterUnconfirmedDelivery();
+            else showComposeStatus('通信に失敗しました。', true);
+          }
         } finally {
           if (current === composeSession) confirmButton.disabled = backButton.disabled = false;
         }
@@ -249,8 +286,9 @@
           display('ステージングのログイン確認に成功しました。', 'success');
           try {
             const config = await post({ action: 'compose_status', sessionToken: issued.sessionToken });
-            if (attempt === active && config?.ok === true && config.mode === 'preview') {
+            if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
               composeSession = issued.sessionToken;
+              setComposeMode(config.mode);
               compose.hidden = false;
             }
           } catch { /* The login status is independent of the compose preview. */ }

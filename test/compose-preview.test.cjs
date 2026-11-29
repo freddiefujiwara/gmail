@@ -114,7 +114,7 @@ for (const page of PAGES) {
   test(`[${page.label}] live send mode is clearly labeled and still needs the second confirmation`, async () => {
     const app = harness(page, 'send');
     await app.login({ credential: 'fictional-google-id' });
-    assert.match(app.get('compose-mode-note').textContent, /実送信テスト/);
+    assert.match(app.get('compose-mode-note').textContent, /実際に送信します/);
     assert.equal(app.get('draft-confirm').textContent, '実際に送信する');
     app.get('draft-to').value = 'one@example.test';
     app.get('draft-subject').value = 'Test';

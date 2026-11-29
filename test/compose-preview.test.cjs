@@ -150,6 +150,7 @@ for (const page of PAGES) {
     const app = harness(page, 'preview', '?m=msgfixture1');
     await app.login({ credential: 'fictional-google-id' });
     await tick();
+    assert.equal(app.get('compose').hidden, true);
     assert.equal(app.get('detail').hidden, false);
     assert.equal(app.get('detail-content').hidden, false);
     assert.equal(app.get('detail-subject').textContent, '架空の用件');

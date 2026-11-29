@@ -65,7 +65,7 @@
     </header>
     <main>
       <p class="meta">ログイン確認</p>
-      <section class="table-wrap auth-gate">
+      <section id="gate" class="table-wrap auth-gate">
         <h2 class="section-title">Googleログインが必要です</h2>
         <p class="meta">許可されたアカウントでサインインしてください。</p>
         <div id="google-button" class="google-login-button"></div>
@@ -134,6 +134,7 @@
       const clientId = '728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com';
       const endpoint = 'https://script.google.com/macros/s/AKfycbz9SmhnvCcAfgLjYpV_pLbDcMMzVVkpeJv_Camk88h9JeucgRKxfESTfrWbcJQ9Qydc/exec';
       const status = document.getElementById('status');
+      const gate = document.getElementById('gate');
       let active = 0;
       const toggle = document.getElementById('theme-toggle');
       const root = document.documentElement;
@@ -171,6 +172,28 @@
         });
         if (!response.ok) throw new Error('Unexpected response');
         return response.json();
+      }
+
+      // Same pattern as /ai/: the 30-day session token is kept in
+      // localStorage so reopening the page does not require signing in
+      // again. Only the token and its expiry are stored, never mail data.
+      const sessionKey = 'gmail:session:v1';
+
+      function saveSession(sessionToken, expiresAt) {
+        try { localStorage.setItem(sessionKey, JSON.stringify({ sessionToken, expiresAt })); } catch {}
+      }
+
+      function readStoredSession() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(sessionKey));
+          if (typeof parsed?.sessionToken !== 'string' || !parsed.sessionToken) return null;
+          if (!(Date.parse(parsed.expiresAt) > Date.now())) return null;
+          return parsed;
+        } catch { return null; }
+      }
+
+      function dropStoredSession() {
+        try { localStorage.removeItem(sessionKey); } catch {}
       }
 
       const get = id => document.getElementById(id);
@@ -474,23 +497,52 @@
             return;
           }
           display('ログイン確認に成功しました。', 'success');
-          detailSession = issued.sessionToken;
-          try {
-            const config = await post({ action: 'compose_status', sessionToken: issued.sessionToken });
-            if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
-              composeSession = issued.sessionToken;
-              setComposeMode(config.mode);
-              // Arriving from a Reader link (?m=) is for reading and
-              // replying to that one mail; the new-mail form stays hidden.
-              compose.hidden = Boolean(detailId);
-            }
-          } catch { /* The login status is independent of the compose preview. */ }
-          if (attempt === active && detailId) {
-            detail.hidden = false;
-            void loadDetail();
-          }
+          saveSession(issued.sessionToken, issued.expiresAt);
+          await enterSession(attempt, issued.sessionToken);
         } catch {
           if (attempt === active) display('通信に失敗しました。このブラウザから接続できるか確認してください。', 'error');
+        }
+      }
+
+      async function enterSession(attempt, sessionToken) {
+        detailSession = sessionToken;
+        gate.hidden = true;
+        try {
+          const config = await post({ action: 'compose_status', sessionToken });
+          if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
+            composeSession = sessionToken;
+            setComposeMode(config.mode);
+            // Arriving from a Reader link (?m=) is for reading and
+            // replying to that one mail; the new-mail form stays hidden.
+            compose.hidden = Boolean(detailId);
+          }
+        } catch { /* The login status is independent of the compose preview. */ }
+        if (attempt === active && detailId) {
+          detail.hidden = false;
+          void loadDetail();
+        }
+      }
+
+      async function restoreSession() {
+        const stored = readStoredSession();
+        if (!stored) {
+          display('Googleアカウントを選んでください。');
+          return;
+        }
+        const attempt = ++active;
+        display('ログインを確認中…');
+        try {
+          const result = await post({ action: 'validate_session', sessionToken: stored.sessionToken });
+          if (attempt !== active) return;
+          if (result?.ok !== true) {
+            dropStoredSession();
+            display('Googleアカウントを選んでください。');
+            return;
+          }
+          display('ログイン確認に成功しました。', 'success');
+          await enterSession(attempt, stored.sessionToken);
+        } catch {
+          if (attempt === active) display('Googleアカウントを選んでください。');
         }
       }
 
@@ -502,7 +554,7 @@
         }
         gis.initialize({ client_id: clientId, callback: check, auto_select: false });
         gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', locale: 'ja' });
-        display('Googleアカウントを選んでください。');
+        void restoreSession();
       });
     })();
   </script>

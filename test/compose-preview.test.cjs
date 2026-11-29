@@ -10,12 +10,14 @@ const PAGES = [
     file: 'staging/index.html',
     endpoint: 'AKfycbyHWWeIjv6FjcQtxoHXPB1oYNxEv8o-Wu2Z4kuSQU1QU1ldsavN5_BfiI-aiTcmjRic1g',
     stagingWording: true,
+    sessionKey: 'gmail:session:v1:staging',
   },
   {
     label: 'production',
     file: 'index.html',
     endpoint: 'AKfycbz9SmhnvCcAfgLjYpV_pLbDcMMzVVkpeJv_Camk88h9JeucgRKxfESTfrWbcJQ9Qydc',
     stagingWording: false,
+    sessionKey: 'gmail:session:v1',
   },
 ];
 
@@ -23,11 +25,17 @@ function loadPage(page) {
   return fs.readFileSync(path.join(__dirname, '..', page.file), 'utf8');
 }
 
-function harness(page, mode = 'preview', search = '') {
+function harness(page, mode = 'preview', search = '', options = {}) {
   const code = loadPage(page).split('<script>')[1].split('</script>')[0];
   const seen = [];
   const elements = new Map();
   const eventHandlers = {};
+  const store = new Map(Object.entries(options.seed || {}));
+  const storage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: key => { store.delete(key); },
+  };
   let login;
   const get = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -38,7 +46,7 @@ function harness(page, mode = 'preview', search = '') {
     return elements.get(id);
   };
   const responses = {
-    exchange_session: { ok: true, sessionToken: 'session-fixture' },
+    exchange_session: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
     validate_session: { ok: true },
     compose_status: mode ? { ok: true, mode } : { ok: false },
     prepare_compose: { ok: true, mode, confirmation: 'proof-fixture' },
@@ -51,8 +59,10 @@ function harness(page, mode = 'preview', search = '') {
     prepare_reply: { ok: true, mode, confirmation: 'reply-proof-fixture',
       preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply' } },
     confirm_reply: { ok: true, mode, sent: mode === 'send' },
+    ...(options.responses || {}),
   };
   vm.runInNewContext(code, {
+    localStorage: storage,
     location: { search },
     document: { getElementById: get, documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
@@ -72,7 +82,7 @@ function harness(page, mode = 'preview', search = '') {
   const submit = () => get('draft-form').events.submit({ preventDefault() {} });
   const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, submitReply, click, responses, pagehide: eventHandlers.pagehide };
+  return { get, seen, login, submit, submitReply, click, responses, store, pagehide: eventHandlers.pagehide };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -211,5 +221,53 @@ for (const page of PAGES) {
     await app.submit();
     await app.click('draft-confirm');
     assert.equal(app.seen.filter(x => x.action === 'confirm_compose').length, 1);
+  });
+
+  test(`[${page.label}] login hides the gate and stores the session`, async () => {
+    const app = harness(page);
+    assert.equal(app.get('gate').hidden, false);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('gate').hidden, true);
+    const stored = JSON.parse(app.store.get(page.sessionKey));
+    assert.equal(stored.sessionToken, 'session-fixture');
+    assert.equal(stored.expiresAt, '2999-01-01T00:00:00.000Z');
+  });
+
+  test(`[${page.label}] a stored session restores without a new Google login`, async () => {
+    const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
+    const app = harness(page, 'preview', '', { seed });
+    await tick();
+    assert.equal(app.get('gate').hidden, true);
+    assert.equal(app.get('compose').hidden, false);
+    assert.ok(!app.seen.some(x => x.action === 'exchange_session'));
+    const validate = app.seen.find(x => x.action === 'validate_session');
+    assert.equal(validate.sessionToken, 'stored-token');
+  });
+
+  test(`[${page.label}] a stored session restores the detail view from a link`, async () => {
+    const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
+    const app = harness(page, 'send', '?m=msgfixture1', { seed });
+    await tick();
+    assert.equal(app.get('gate').hidden, true);
+    assert.equal(app.get('compose').hidden, true);
+    assert.equal(app.get('detail').hidden, false);
+    assert.equal(app.get('detail-subject').textContent, '架空の用件');
+  });
+
+  test(`[${page.label}] an expired stored session is not used`, async () => {
+    const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2000-01-01T00:00:00.000Z' }) };
+    const app = harness(page, 'preview', '', { seed });
+    await tick();
+    assert.equal(app.get('gate').hidden, false);
+    assert.ok(!app.seen.some(x => x.action === 'validate_session'));
+  });
+
+  test(`[${page.label}] a stored session the server rejects is dropped`, async () => {
+    const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
+    const app = harness(page, 'preview', '', { seed, responses: { validate_session: { ok: false } } });
+    await tick();
+    assert.equal(app.get('gate').hidden, false);
+    assert.equal(app.store.has(page.sessionKey), false);
   });
 }

@@ -23,7 +23,7 @@ function loadPage(page) {
   return fs.readFileSync(path.join(__dirname, '..', page.file), 'utf8');
 }
 
-function harness(page, mode = 'preview') {
+function harness(page, mode = 'preview', search = '') {
   const code = loadPage(page).split('<script>')[1].split('</script>')[0];
   const seen = [];
   const elements = new Map();
@@ -43,8 +43,17 @@ function harness(page, mode = 'preview') {
     compose_status: mode ? { ok: true, mode } : { ok: false },
     prepare_compose: { ok: true, mode, confirmation: 'proof-fixture' },
     confirm_compose: { ok: true, mode, sent: mode === 'send' },
+    message_detail: { ok: true, message: {
+      id: 'msgfixture1', threadId: 'threadfixture1', subject: '架空の用件',
+      from: 'Sender Fixture <sender@example.test>', to: 'owner@example.test',
+      date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
+    } },
+    prepare_reply: { ok: true, mode, confirmation: 'reply-proof-fixture',
+      preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply' } },
+    confirm_reply: { ok: true, mode, sent: mode === 'send' },
   };
   vm.runInNewContext(code, {
+    location: { search },
     document: { getElementById: get, documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
@@ -61,9 +70,12 @@ function harness(page, mode = 'preview') {
   });
   eventHandlers.load();
   const submit = () => get('draft-form').events.submit({ preventDefault() {} });
+  const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, click, responses, pagehide: eventHandlers.pagehide };
+  return { get, seen, login, submit, submitReply, click, responses, pagehide: eventHandlers.pagehide };
 }
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 
 for (const page of PAGES) {
   test(`[${page.label}] page points at its own endpoint and uses the right wording`, () => {
@@ -124,6 +136,60 @@ for (const page of PAGES) {
     assert.ok(!app.seen.some(x => x.action === 'confirm_compose'));
     await app.click('draft-confirm');
     assert.match(app.get('compose-status').textContent, /テストメールを送信しました/);
+  });
+
+  test(`[${page.label}] detail stays hidden without a message id in the URL`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('detail').hidden, true);
+    assert.ok(!app.seen.some(x => x.action === 'message_detail'));
+  });
+
+  test(`[${page.label}] detail renders the message and the reply needs its own confirmation`, async () => {
+    const app = harness(page, 'preview', '?m=msgfixture1');
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('detail').hidden, false);
+    assert.equal(app.get('detail-content').hidden, false);
+    assert.equal(app.get('detail-subject').textContent, '架空の用件');
+    assert.equal(app.get('detail-body').textContent, '架空の本文です');
+    assert.equal(app.seen.find(x => x.action === 'message_detail').messageId, 'msgfixture1');
+    app.get('reply-message').value = 'fixture reply';
+    await app.submitReply();
+    assert.equal(app.get('reply-review').hidden, false);
+    assert.equal(app.get('reply-review-to').textContent, 'Sender Fixture <sender@example.test>');
+    assert.equal(app.get('reply-review-subject').textContent, 'Re: 架空の用件');
+    assert.ok(!app.seen.some(x => x.action === 'confirm_reply'));
+    await app.click('reply-confirm');
+    const confirm = app.seen.find(x => x.action === 'confirm_reply');
+    assert.equal(confirm.messageId, 'msgfixture1');
+    assert.equal(confirm.message, 'fixture reply');
+    assert.equal(confirm.confirmation, 'reply-proof-fixture');
+    assert.match(app.get('reply-status').textContent, /実際の返信は送信していません/);
+    // Leaving the page wipes the mail content from the screen state.
+    app.pagehide();
+    assert.equal(app.get('detail').hidden, true);
+    assert.equal(app.get('detail-body').textContent, '');
+  });
+
+  test(`[${page.label}] detail reports a missing message and live mode sends the reply`, async () => {
+    const missing = harness(page, 'preview', '?m=msgfixture1');
+    missing.responses.message_detail = { ok: false, error: 'not_found' };
+    await missing.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(missing.get('detail-content').hidden, true);
+    assert.match(missing.get('detail-status').textContent, /見つかりませんでした/);
+
+    const app = harness(page, 'send', '?m=msgfixture1');
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    app.get('reply-message').value = 'fixture reply';
+    await app.submitReply();
+    assert.equal(app.get('reply-review-warning').hidden, false);
+    assert.equal(app.get('reply-confirm').textContent, '実際に送信する');
+    await app.click('reply-confirm');
+    assert.match(app.get('reply-status').textContent, /返信を送信しました/);
   });
 
   test(`[${page.label}] mode mismatch is denied and unknown live results stop a retry`, async () => {

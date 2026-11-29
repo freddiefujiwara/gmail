@@ -158,7 +158,7 @@
         composeMode = mode;
         const isSend = mode === 'send';
         get('compose-mode-note').textContent = isSend
-          ? '実送信テストです。Apps Scriptで許可した宛先1件にだけ送信できます。'
+          ? '実際に送信します。入力した宛先へメールが届きます。送信前に内容の確認画面が出ます。'
           : '架空の宛先・件名・本文でお試しください。この画面からメールは送られません。';
         get('send-review-warning').hidden = !isSend;
         confirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
@@ -204,9 +204,7 @@
           const result = await post({ action: 'prepare_compose', sessionToken: current, ...draft });
           if (current !== composeSession) return;
           if (result?.ok !== true || result.mode !== mode || typeof result.confirmation !== 'string') {
-            showComposeStatus(result?.error === 'recipient_not_allowed'
-              ? '許可されたテスト宛先を入力してください。'
-              : '確認できませんでした。入力内容またはログイン状態を確認してください。', true);
+            showComposeStatus('確認できませんでした。入力内容またはログイン状態を確認してください。', true);
             return;
           }
           prepared = { draft, confirmation: result.confirmation, mode };
@@ -241,7 +239,7 @@
             if (result?.ok === true && result.mode === 'send' && result.sent === true) {
               form.reset();
               showComposeStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : 'テストメールを送信しました。');
-            } else if (['confirmation_required', 'recipient_not_allowed', 'invalid_draft', 'busy'].includes(result?.error)) {
+            } else if (['confirmation_required', 'invalid_draft', 'busy'].includes(result?.error)) {
               showComposeStatus('今回は送信していません。入力内容をもう一度確認してください。', true);
             } else {
               holdAfterUnconfirmedDelivery();

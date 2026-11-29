@@ -67,7 +67,7 @@
       <p class="meta">ステージング · ログイン確認</p>
       <section class="table-wrap auth-gate">
         <h2 class="section-title">Googleログインが必要です</h2>
-        <p class="meta">許可されたアカウントでサインインしてください。メールの送受信は行いません。</p>
+        <p class="meta">許可されたアカウントでサインインしてください。</p>
         <div id="google-button" class="google-login-button"></div>
         <p id="status" class="meta" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
         <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
@@ -95,6 +95,37 @@
           <button id="draft-confirm" class="theme-toggle" type="button">送信をシミュレーション</button>
         </div>
         <p id="compose-status" class="meta" role="status" aria-live="polite"></p>
+      </section>
+      <section id="detail" class="table-wrap auth-gate" hidden>
+        <h2 class="section-title">メールの詳細</h2>
+        <p id="detail-status" class="meta" role="status" aria-live="polite"></p>
+        <div id="detail-content" hidden>
+          <dl>
+            <dt>件名</dt><dd id="detail-subject"></dd>
+            <dt>差出人</dt><dd id="detail-from"></dd>
+            <dt>宛先</dt><dd id="detail-to"></dd>
+            <dt>日時</dt><dd id="detail-date"></dd>
+            <dt>本文</dt><dd id="detail-body"></dd>
+          </dl>
+          <form id="reply-form">
+            <fieldset id="reply-fields">
+              <label>返信 <textarea id="reply-message" required maxlength="4000"></textarea></label>
+              <button type="submit" class="theme-toggle">返信前に確認</button>
+            </fieldset>
+          </form>
+          <div id="reply-review" hidden>
+            <h3 class="section-title">返信内容を確認</h3>
+            <dl>
+              <dt>宛先</dt><dd id="reply-review-to"></dd>
+              <dt>件名</dt><dd id="reply-review-subject"></dd>
+              <dt>本文</dt><dd id="reply-review-message"></dd>
+            </dl>
+            <p id="reply-review-warning" class="error" hidden>下のボタンを押すと、実際に返信が1通送信されます。</p>
+            <button id="reply-back" class="theme-toggle" type="button">編集に戻る</button>
+            <button id="reply-confirm" class="theme-toggle" type="button">送信をシミュレーション</button>
+          </div>
+          <p id="reply-status" class="meta" role="status" aria-live="polite"></p>
+        </div>
       </section>
     </main>
   </div>
@@ -261,12 +292,173 @@
           if (current === composeSession) confirmButton.disabled = backButton.disabled = false;
         }
       });
-      addEventListener('pagehide', () => { active++; clearCompose(); });
+      const detail = get('detail');
+      const detailContent = get('detail-content');
+      const detailStatus = get('detail-status');
+      const replyForm = get('reply-form');
+      const replyFields = get('reply-fields');
+      const replyReview = get('reply-review');
+      const replyConfirmButton = get('reply-confirm');
+      const replyBackButton = get('reply-back');
+      const replyStatus = get('reply-status');
+      detail.hidden = true;
+      detailContent.hidden = true;
+      replyReview.hidden = true;
+      let detailSession;
+      let preparedReply;
+      const detailId = (() => {
+        try {
+          const match = /[?&]m=([A-Za-z0-9_-]{1,100})(?:[&#]|$)/.exec(location.search || '');
+          return match ? match[1] : null;
+        } catch { return null; }
+      })();
+
+      function showDetailStatus(text, failed = false) {
+        detailStatus.textContent = text;
+        detailStatus.className = failed ? 'error' : 'meta';
+      }
+      function showReplyStatus(text, failed = false) {
+        replyStatus.textContent = text;
+        replyStatus.className = failed ? 'error' : 'meta';
+      }
+      function clearReplyReview() {
+        preparedReply = undefined;
+        replyReview.hidden = true;
+        replyForm.hidden = false;
+        for (const name of ['to', 'subject', 'message']) get('reply-review-' + name).textContent = '';
+      }
+      function clearDetail() {
+        detailSession = undefined;
+        detail.hidden = true;
+        detailContent.hidden = true;
+        replyFields.disabled = false;
+        replyConfirmButton.disabled = replyBackButton.disabled = false;
+        for (const name of ['subject', 'from', 'to', 'date', 'body']) get('detail-' + name).textContent = '';
+        replyForm.reset();
+        clearReplyReview();
+        showDetailStatus('');
+        showReplyStatus('');
+      }
+      function holdReplyAfterUnconfirmedDelivery() {
+        clearReplyReview();
+        replyFields.disabled = true;
+        showReplyStatus('送信結果を確認できませんでした。再送せず、Gmailの「送信済み」を確認してください。', true);
+      }
+
+      async function loadDetail() {
+        const current = detailSession;
+        if (!current || !detailId) return;
+        showDetailStatus('読み込み中…');
+        try {
+          const result = await post({ action: 'message_detail', sessionToken: current, messageId: detailId });
+          if (current !== detailSession) return;
+          if (result?.ok !== true || !result.message) {
+            showDetailStatus(result?.error === 'not_found'
+              ? 'メールが見つかりませんでした。' : 'メールを読み込めませんでした。', true);
+            return;
+          }
+          const message = result.message;
+          get('detail-subject').textContent = message.subject || '(件名なし)';
+          get('detail-from').textContent = message.from || '';
+          get('detail-to').textContent = message.to || '';
+          const date = new Date(message.date);
+          get('detail-date').textContent = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ja-JP');
+          get('detail-body').textContent = message.body || '';
+          detailContent.hidden = false;
+          showDetailStatus(message.truncated ? '本文が長いため、途中で区切って表示しています。' : '');
+          if (!composeMode) {
+            replyForm.hidden = true;
+            showReplyStatus('返信は現在利用できません。');
+          } else {
+            const isSend = composeMode === 'send';
+            get('reply-review-warning').hidden = !isSend;
+            replyConfirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
+          }
+        } catch {
+          if (current === detailSession) showDetailStatus('通信に失敗しました。', true);
+        }
+      }
+
+      replyForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!detailSession || !detailId || replyFields.disabled) return;
+        const current = detailSession;
+        const mode = composeMode;
+        if (!mode) return;
+        const message = get('reply-message').value;
+        replyFields.disabled = true;
+        showReplyStatus('返信内容を確認中…');
+        try {
+          const result = await post({ action: 'prepare_reply', sessionToken: current, messageId: detailId, message });
+          if (current !== detailSession) return;
+          if (result?.ok !== true || result.mode !== mode || typeof result.confirmation !== 'string' || !result.preview) {
+            showReplyStatus('確認できませんでした。本文またはログイン状態を確認してください。', true);
+            return;
+          }
+          preparedReply = { message, confirmation: result.confirmation, mode };
+          get('reply-review-to').textContent = result.preview.to || '';
+          get('reply-review-subject').textContent = result.preview.subject || '';
+          get('reply-review-message').textContent = message;
+          replyForm.hidden = true;
+          replyReview.hidden = false;
+          showReplyStatus('');
+          replyBackButton.focus();
+        } catch {
+          if (current === detailSession) showReplyStatus('通信に失敗しました。', true);
+        } finally {
+          if (current === detailSession) replyFields.disabled = false;
+        }
+      });
+      replyBackButton.addEventListener('click', () => {
+        clearReplyReview();
+        showReplyStatus('');
+        get('reply-message').focus();
+      });
+      replyConfirmButton.addEventListener('click', async () => {
+        if (!detailSession || !preparedReply || replyConfirmButton.disabled || preparedReply.mode !== composeMode) return;
+        const current = detailSession;
+        const { mode } = preparedReply;
+        replyConfirmButton.disabled = replyBackButton.disabled = true;
+        showReplyStatus('確認中…');
+        try {
+          const result = await post({ action: 'confirm_reply', sessionToken: current,
+            messageId: detailId, message: preparedReply.message, confirmation: preparedReply.confirmation });
+          if (current !== detailSession) return;
+          clearReplyReview();
+          if (mode === 'send') {
+            if (result?.ok === true && result.mode === 'send' && result.sent === true) {
+              replyForm.reset();
+              showReplyStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : '返信を送信しました。');
+            } else if (['confirmation_required', 'invalid_draft', 'busy'].includes(result?.error)) {
+              showReplyStatus('今回は送信していません。本文をもう一度確認してください。', true);
+            } else {
+              holdReplyAfterUnconfirmedDelivery();
+            }
+            return;
+          }
+          if (result?.ok !== true || result.mode !== 'preview' || result.sent !== false) {
+            showReplyStatus('確認が無効です。本文をもう一度確認してください。', true);
+            return;
+          }
+          replyForm.reset();
+          showReplyStatus('返信の確認に成功しました。実際の返信は送信していません。');
+        } catch {
+          if (current === detailSession) {
+            if (mode === 'send') holdReplyAfterUnconfirmedDelivery();
+            else showReplyStatus('通信に失敗しました。', true);
+          }
+        } finally {
+          if (current === detailSession) replyConfirmButton.disabled = replyBackButton.disabled = false;
+        }
+      });
+
+      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); });
 
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
         const attempt = ++active;
         clearCompose();
+        clearDetail();
         display('ステージングで認証を確認中…');
         try {
           const issued = await post({ action: 'exchange_session', idToken: response.credential });
@@ -282,6 +474,7 @@
             return;
           }
           display('ステージングのログイン確認に成功しました。', 'success');
+          detailSession = issued.sessionToken;
           try {
             const config = await post({ action: 'compose_status', sessionToken: issued.sessionToken });
             if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
@@ -290,6 +483,10 @@
               compose.hidden = false;
             }
           } catch { /* The login status is independent of the compose preview. */ }
+          if (attempt === active && detailId) {
+            detail.hidden = false;
+            void loadDetail();
+          }
         } catch {
           if (attempt === active) display('通信に失敗しました。このブラウザからステージングに接続できるか確認してください。', 'error');
         }

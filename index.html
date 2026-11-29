@@ -480,7 +480,9 @@
             if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
               composeSession = issued.sessionToken;
               setComposeMode(config.mode);
-              compose.hidden = false;
+              // Arriving from a Reader link (?m=) is for reading and
+              // replying to that one mail; the new-mail form stays hidden.
+              compose.hidden = Boolean(detailId);
             }
           } catch { /* The login status is independent of the compose preview. */ }
           if (attempt === active && detailId) {

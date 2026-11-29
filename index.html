@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Gmail｜ログイン確認</title>
+  <style>
+    /* Shared dashboard patterns from /health and /social. */
+    :root {
+      font-family: Inter, "Hiragino Kaku Gothic ProN", "Hiragino Sans", sans-serif;
+      line-height: 1.5;
+      --bg: #0b1120; --text: #e5e7eb; --muted: #94a3b8;
+      --surface: #111827; --surface-elevated: #1f2937; --border: #334155;
+      --primary: #3b82f6; --error: #fca5a5;
+    }
+    :root[data-theme="light"] {
+      --bg: #f8fafc; --text: #1f2937; --muted: #64748b;
+      --surface: #fff; --surface-elevated: #f8fafc; --border: #e2e8f0;
+      --primary: #2563eb; --error: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    .layout { max-width: 1200px; margin: 0 auto; padding: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+    .header h1 { margin: 0; font-size: clamp(1.25rem, 2.8vw, 1.75rem); }
+    .header-actions { display: flex; align-items: center; gap: 12px; }
+    .header-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+    .theme-toggle { border: 1px solid var(--border); background: var(--surface-elevated); color: var(--text);
+      border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
+    .theme-toggle:hover { border-color: var(--primary); }
+    .table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; margin-bottom: 16px; overflow-x: auto; }
+    .auth-gate { padding: 20px; }
+    .section-title { margin: 0 0 8px; }
+    .meta { color: var(--muted); }
+    .error { color: var(--error); }
+    .google-login-button { margin: 16px 0 8px; }
+    [hidden] { display: none !important; }
+    fieldset { padding: 0; margin: 0 0 16px; border: 0; }
+    label { display: block; margin-bottom: 12px; }
+    input, textarea { display: block; width: 100%; max-width: 640px; margin-top: 4px; padding: 8px;
+      border: 1px solid var(--border); border-radius: 8px; color: var(--text);
+      background: var(--surface-elevated); font: inherit; font-size: 16px; }
+    textarea { min-height: 9rem; resize: vertical; }
+    dd { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    @media (max-width: 700px) {
+      .layout { padding: 12px; }
+      .header { flex-direction: column; align-items: stretch; }
+      .header-actions { justify-content: space-between; flex-wrap: wrap; }
+    }
+  </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div class="layout">
+    <header class="header">
+      <h1>Gmail</h1>
+      <div class="header-actions">
+        <div class="header-buttons">
+          <button id="theme-toggle" class="theme-toggle" type="button">ライト</button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <p class="meta">ログイン確認</p>
+      <section class="table-wrap auth-gate">
+        <h2 class="section-title">Googleログインが必要です</h2>
+        <p class="meta">許可されたアカウントでサインインしてください。メールの送受信は行いません。</p>
+        <div id="google-button" class="google-login-button"></div>
+        <p id="status" class="meta" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
+        <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
+      </section>
+      <section id="compose" class="table-wrap auth-gate" hidden>
+        <h2 class="section-title">メール作成の確認</h2>
+        <p id="compose-mode-note" class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
+        <form id="draft-form">
+          <fieldset id="draft-fields">
+            <label>宛先 <input id="draft-to" type="email" required maxlength="254" inputmode="email"></label>
+            <label>件名 <input id="draft-subject" required maxlength="160"></label>
+            <label>本文 <textarea id="draft-message" required maxlength="4000"></textarea></label>
+            <button type="submit" class="theme-toggle">送信前に確認</button>
+          </fieldset>
+        </form>
+        <div id="draft-review" hidden>
+          <h3 class="section-title">入力内容を確認</h3>
+          <dl>
+            <dt>宛先</dt><dd id="review-to"></dd>
+            <dt>件名</dt><dd id="review-subject"></dd>
+            <dt>本文</dt><dd id="review-message"></dd>
+          </dl>
+          <p id="send-review-warning" class="error" hidden>下のボタンを押すと、実際にメールが1通送信されます。</p>
+          <button id="draft-back" class="theme-toggle" type="button">編集に戻る</button>
+          <button id="draft-confirm" class="theme-toggle" type="button">送信をシミュレーション</button>
+        </div>
+        <p id="compose-status" class="meta" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const clientId = '728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com';
+      const endpoint = 'https://script.google.com/macros/s/AKfycbz9SmhnvCcAfgLjYpV_pLbDcMMzVVkpeJv_Camk88h9JeucgRKxfESTfrWbcJQ9Qydc/exec';
+      const status = document.getElementById('status');
+      let active = 0;
+      const toggle = document.getElementById('theme-toggle');
+      const root = document.documentElement;
+      const themeKey = 'gmail-theme';
+
+      function setTheme(theme) {
+        root.dataset.theme = theme;
+        toggle.textContent = theme === 'light' ? 'ダーク' : 'ライト';
+      }
+
+      let initialTheme = 'dark';
+      try { if (localStorage.getItem(themeKey) === 'light') initialTheme = 'light'; } catch {}
+      setTheme(initialTheme);
+      toggle.addEventListener('click', () => {
+        const theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+        setTheme(theme);
+        try { localStorage.setItem(themeKey, theme); } catch {}
+      });
+
+      function display(message, state = '') {
+        status.textContent = message;
+        status.dataset.state = state;
+        status.className = state === 'error' ? 'error' : 'meta';
+      }
+
+      async function post(body) {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify(body),
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!response.ok) throw new Error('Unexpected response');
+        return response.json();
+      }
+
+      const get = id => document.getElementById(id);
+      const compose = get('compose');
+      const form = get('draft-form');
+      const fields = get('draft-fields');
+      const review = get('draft-review');
+      const confirmButton = get('draft-confirm');
+      const backButton = get('draft-back');
+      const composeStatus = get('compose-status');
+      let composeSession;
+      let composeMode;
+      let prepared;
+
+      function setComposeMode(mode) {
+        composeMode = mode;
+        const isSend = mode === 'send';
+        get('compose-mode-note').textContent = isSend
+          ? '実送信テストです。Apps Scriptで許可した宛先1件にだけ送信できます。'
+          : '架空の宛先・件名・本文でお試しください。この画面からメールは送られません。';
+        get('send-review-warning').hidden = !isSend;
+        confirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
+      }
+
+      function holdAfterUnconfirmedDelivery() {
+        clearReview();
+        fields.disabled = true;
+        showComposeStatus('送信結果を確認できませんでした。再送せず、Gmailの「送信済み」を確認してください。', true);
+      }
+
+      function showComposeStatus(text, failed = false) {
+        composeStatus.textContent = text;
+        composeStatus.className = failed ? 'error' : 'meta';
+      }
+      function clearReview() {
+        prepared = undefined;
+        review.hidden = true;
+        form.hidden = false;
+        for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = '';
+      }
+      function clearCompose() {
+        composeSession = undefined;
+        setComposeMode(undefined);
+        compose.hidden = true;
+        fields.disabled = false;
+        confirmButton.disabled = backButton.disabled = false;
+        form.reset();
+        clearReview();
+        showComposeStatus('');
+      }
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!composeSession || fields.disabled) return;
+        const current = composeSession;
+        const mode = composeMode;
+        const draft = { to: get('draft-to').value.trim(), subject: get('draft-subject').value.trim(),
+          message: get('draft-message').value };
+        fields.disabled = true;
+        showComposeStatus('入力内容を確認中…');
+        try {
+          const result = await post({ action: 'prepare_compose', sessionToken: current, ...draft });
+          if (current !== composeSession) return;
+          if (result?.ok !== true || result.mode !== mode || typeof result.confirmation !== 'string') {
+            showComposeStatus(result?.error === 'recipient_not_allowed'
+              ? '許可されたテスト宛先を入力してください。'
+              : '確認できませんでした。入力内容またはログイン状態を確認してください。', true);
+            return;
+          }
+          prepared = { draft, confirmation: result.confirmation, mode };
+          for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = draft[name];
+          form.hidden = true;
+          review.hidden = false;
+          showComposeStatus('');
+          backButton.focus();
+        } catch {
+          if (current === composeSession) showComposeStatus('通信に失敗しました。', true);
+        } finally {
+          if (current === composeSession) fields.disabled = false;
+        }
+      });
+      backButton.addEventListener('click', () => {
+        clearReview();
+        showComposeStatus('');
+        get('draft-to').focus();
+      });
+      confirmButton.addEventListener('click', async () => {
+        if (!composeSession || !prepared || confirmButton.disabled || prepared.mode !== composeMode) return;
+        const current = composeSession;
+        const { mode } = prepared;
+        confirmButton.disabled = backButton.disabled = true;
+        showComposeStatus('確認中…');
+        try {
+          const result = await post({ action: 'confirm_compose', sessionToken: current,
+            ...prepared.draft, confirmation: prepared.confirmation });
+          if (current !== composeSession) return;
+          clearReview();
+          if (mode === 'send') {
+            if (result?.ok === true && result.mode === 'send' && result.sent === true) {
+              form.reset();
+              showComposeStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : 'テストメールを送信しました。');
+            } else if (['confirmation_required', 'recipient_not_allowed', 'invalid_draft', 'busy'].includes(result?.error)) {
+              showComposeStatus('今回は送信していません。入力内容をもう一度確認してください。', true);
+            } else {
+              holdAfterUnconfirmedDelivery();
+            }
+            return;
+          }
+          if (result?.ok !== true || result.mode !== 'preview' || result.sent !== false) {
+            showComposeStatus('確認が無効です。入力内容をもう一度確認してください。', true);
+            return;
+          }
+          form.reset();
+          showComposeStatus('送信の確認に成功しました。実際のメールは送信していません。');
+        } catch {
+          if (current === composeSession) {
+            if (mode === 'send') holdAfterUnconfirmedDelivery();
+            else showComposeStatus('通信に失敗しました。', true);
+          }
+        } finally {
+          if (current === composeSession) confirmButton.disabled = backButton.disabled = false;
+        }
+      });
+      addEventListener('pagehide', () => { active++; clearCompose(); });
+
+      async function check(response) {
+        if (typeof response?.credential !== 'string' || !response.credential) return;
+        const attempt = ++active;
+        clearCompose();
+        display('認証を確認中…');
+        try {
+          const issued = await post({ action: 'exchange_session', idToken: response.credential });
+          if (attempt !== active) return;
+          if (issued?.ok !== true || typeof issued.sessionToken !== 'string') {
+            display('ログインを拒否しました。許可アカウントと設定を確認してください。', 'error');
+            return;
+          }
+          const result = await post({ action: 'validate_session', sessionToken: issued.sessionToken });
+          if (attempt !== active) return;
+          if (result?.ok !== true) {
+            display('セッションの確認に失敗しました。', 'error');
+            return;
+          }
+          display('ログイン確認に成功しました。', 'success');
+          try {
+            const config = await post({ action: 'compose_status', sessionToken: issued.sessionToken });
+            if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
+              composeSession = issued.sessionToken;
+              setComposeMode(config.mode);
+              compose.hidden = false;
+            }
+          } catch { /* The login status is independent of the compose preview. */ }
+        } catch {
+          if (attempt === active) display('通信に失敗しました。このブラウザから接続できるか確認してください。', 'error');
+        }
+      }
+
+      addEventListener('load', () => {
+        const gis = window.google?.accounts?.id;
+        if (!gis) {
+          display('Googleのログインボタンを読み込めませんでした。', 'error');
+          return;
+        }
+        gis.initialize({ client_id: clientId, callback: check, auto_select: false });
+        gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', locale: 'ja' });
+        display('Googleアカウントを選んでください。');
+      });
+    })();
+  </script>
+</body>
+</html>

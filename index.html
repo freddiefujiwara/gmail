@@ -7,58 +7,60 @@
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Gmail｜ログイン確認</title>
   <style>
-    /* Gmail (SP web) look: light by default; dark follows Gmail's dark theme. */
+    /* Site palette (same as /asset): dark by default, light optional.
+       The layout follows Gmail's SP web; the colors do not. */
     :root {
-      font-family: Roboto, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Arial, sans-serif;
+      font-family: Inter, "Hiragino Kaku Gothic ProN", "Hiragino Sans", sans-serif;
       line-height: 1.5;
-      --bg: #ffffff; --text: #202124; --muted: #5f6368;
-      --surface: #ffffff; --surface-elevated: #f2f6fc; --border: #dadce0;
-      --primary: #1a73e8; --error: #d93025;
+      --bg: #0b1120; --text: #e5e7eb; --muted: #94a3b8;
+      --surface: #111827; --surface-elevated: #1f2937; --border: #334155;
+      --primary: #3b82f6; --link: #58a6ff; --link-active: #ffffff; --error: #fca5a5;
     }
-    :root[data-theme="dark"] {
-      --bg: #202124; --text: #e8eaed; --muted: #9aa0a6;
-      --surface: #202124; --surface-elevated: #303134; --border: #5f6368;
-      --primary: #8ab4f8; --error: #f28b82;
+    :root[data-theme="light"] {
+      --bg: #f8fafc; --text: #1f2937; --muted: #64748b;
+      --surface: #ffffff; --surface-elevated: #f8fafc; --border: #e2e8f0;
+      --primary: #2563eb; --link: #0066cc; --link-active: #0f172a; --error: #b91c1c;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--text); }
-    .layout { max-width: 1200px; margin: 0 auto; padding: 12px 16px; }
-    .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
-    .header h1 { margin: 0; font-size: 1.375rem; font-weight: 400; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      transition: background-color 0.3s, color 0.3s; }
+    .layout { max-width: 1200px; margin: 0 auto; padding: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+    .header h1 { margin: 0; font-size: clamp(1.25rem, 2.8vw, 1.75rem); }
     .header-actions { display: flex; align-items: center; gap: 12px; }
     .header-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
-    .theme-toggle { border: 1px solid var(--border); background: var(--surface); color: var(--primary);
-      border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 0.875rem; cursor: pointer; white-space: nowrap; }
+    .theme-toggle { border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
     .theme-toggle:hover { background: var(--surface-elevated); }
     .theme-toggle:disabled { color: var(--muted); background: var(--surface); cursor: default; }
-    .table-wrap { background: var(--surface); margin-bottom: 16px; }
+    .table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
     .auth-gate { padding: 8px 0; }
-    .section-title { margin: 0 0 8px; font-size: 1.25rem; font-weight: 400; }
+    .section-title { margin: 0 0 8px; font-size: 1.25rem; }
     .meta { color: var(--muted); }
     .error { color: var(--error); }
     .google-login-button { margin: 16px 0 8px; }
     [hidden] { display: none !important; }
     fieldset { padding: 0; margin: 0 0 16px; border: 0; }
     label { display: block; margin-bottom: 12px; color: var(--muted); font-size: 0.875rem; }
-    input, textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 0;
-      border: 0; border-bottom: 1px solid var(--border); border-radius: 0; color: var(--text);
-      background: transparent; font: inherit; font-size: 16px; }
-    input:focus, textarea:focus { outline: none; border-bottom: 2px solid var(--primary); }
+    input, textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 10px;
+      border: 1px solid var(--border); border-radius: 8px; color: var(--text);
+      background: var(--bg); font: inherit; font-size: 16px; }
     textarea { min-height: 9rem; resize: vertical; }
     dt { color: var(--muted); font-size: 0.875rem; }
     dd { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
     .search-bar { display: flex; align-items: center; gap: 8px; background: var(--surface-elevated);
-      border-radius: 999px; padding: 4px 16px; box-shadow: 0 1px 3px rgba(60,64,67,.25); margin-bottom: 12px; }
+      border: 1px solid var(--border); border-radius: 999px; padding: 4px 16px; margin-bottom: 12px; }
     .search-bar .search-icon { color: var(--muted); flex: none; display: flex; }
     .search-bar label { flex: 1; margin: 0; }
     .search-bar input { border: 0; padding: 8px 0; background: transparent; }
-    .search-bar input:focus { border: 0; }
+    .search-bar input:focus { outline: none; }
     .chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-    .chip-row .theme-toggle { color: var(--text); }
+    #list { background: transparent; border: 0; padding: 0; }
     .thread-row { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left;
-      border: 0; border-bottom: 1px solid var(--border); background: var(--surface-elevated);
+      border: 0; border-bottom: 1px solid var(--border); background: transparent;
       color: var(--text); padding: 12px 8px; font: inherit; cursor: pointer; }
     .thread-row.unread { background: var(--surface); }
+    .thread-row:hover { background: var(--surface-elevated); }
     .avatar { flex: none; width: 40px; height: 40px; border-radius: 50%; color: #ffffff;
       display: flex; align-items: center; justify-content: center; font-size: 1.125rem; }
     .row-main { flex: 1; min-width: 0; display: block; }
@@ -66,7 +68,7 @@
     .row-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row-date { color: var(--muted); font-size: 0.75rem; flex: none; }
     .thread-row.unread .row-from, .thread-row.unread .row-subject { font-weight: 700; }
-    .thread-row.unread .row-date { color: var(--primary); font-weight: 700; }
+    .thread-row.unread .row-date { color: var(--link); font-weight: 700; }
     .row-subject { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row-snippet { display: block; color: var(--muted); font-size: 0.875rem;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -78,18 +80,19 @@
     .msg-date { color: var(--muted); font-size: 0.75rem; }
     .thread-message .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
     .fab { position: fixed; right: 16px; bottom: 24px; z-index: 10;
-      background: var(--surface); color: var(--primary); border: 0; border-radius: 16px;
-      box-shadow: 0 4px 12px rgba(60,64,67,.35); padding: 14px 20px;
+      background: var(--primary); color: #ffffff; border: 0; border-radius: 16px;
+      box-shadow: 0 4px 12px rgba(2,6,23,.4); padding: 14px 20px;
       font: inherit; font-weight: 700; cursor: pointer; }
-    /* 新しい版が配信されたときの通知バー（/asset・/reader と同じ仕組み）。 */
+    /* 新しい版が配信されたときの通知バー（/asset と同じ）。 */
     .update-bar { display: flex; align-items: center; justify-content: center; gap: 12px;
       padding: 8px 16px; margin-bottom: 16px; background: var(--surface-elevated);
-      color: var(--text); font-weight: 700; font-size: 0.9rem;
-      border: 1px solid var(--border); border-radius: 12px; }
-    .update-bar-button { border: 1px solid var(--primary); background: var(--primary); color: #fff;
+      color: var(--link-active); font-weight: 700; font-size: 0.9rem; }
+    .update-bar-button { border: 1px solid var(--link); background: var(--link); color: #fff;
       border-radius: 999px; padding: 4px 16px; font: inherit; font-size: 0.85rem; cursor: pointer; }
     @media (max-width: 700px) {
-      .layout { padding: 8px 12px; }
+      .header { flex-direction: column; }
+      .table-wrap { padding: 12px; }
+      #list { padding: 0; }
     }
   </style>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -225,8 +228,8 @@
         toggle.textContent = theme === 'light' ? 'ダーク' : 'ライト';
       }
 
-      let initialTheme = 'light';
-      try { if (localStorage.getItem(themeKey) === 'dark') initialTheme = 'dark'; } catch {}
+      let initialTheme = 'dark';
+      try { if (localStorage.getItem(themeKey) === 'light') initialTheme = 'light'; } catch {}
       setTheme(initialTheme);
       toggle.addEventListener('click', () => {
         const theme = root.dataset.theme === 'light' ? 'dark' : 'light';
@@ -602,8 +605,8 @@
         const name = (match ? match[1] : String(from || '').replace(/[<>]/g, '')).trim();
         return name || '(差出人不明)';
       }
-      const AVATAR_COLORS = ['#f44336', '#e91e63', '#9c27b0', '#673ab7', '#3f51b5', '#2196f3',
-        '#009688', '#4caf50', '#ef6c00', '#795548', '#607d8b', '#d81b60'];
+      const AVATAR_COLORS = ['#3b82f6', '#0ea5e9', '#14b8a6', '#22c55e', '#eab308', '#f97316',
+        '#ef4444', '#a855f7', '#ec4899', '#64748b', '#06b6d4', '#84cc16'];
       function avatarElement(from) {
         const name = senderName(from);
         let hash = 0;

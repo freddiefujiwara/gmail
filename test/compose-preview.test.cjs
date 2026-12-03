@@ -50,7 +50,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   };
   const createElement = () => ({
     hidden: false, disabled: false, dataset: {}, children: [], events: {},
-    className: '', textContent: '', value: '', type: '',
+    className: '', textContent: '', value: '', type: '', style: {},
     addEventListener(name, handler) { this.events[name] = handler; },
     appendChild(child) { this.children.push(child); return child; },
     replaceChildren(...nodes) { this.children = nodes; },
@@ -83,17 +83,25 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     }] } },
     ...(options.responses || {}),
   };
+  const loc = {
+    search, pathname: '/gmail/', hash: '', replaced: null,
+    replace(url) { this.replaced = url; },
+  };
   vm.runInNewContext(code, {
     localStorage: storage,
-    location: { search },
+    location: loc,
     document: { getElementById: get, createElement, documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
     addEventListener(event, fn) { eventHandlers[event] = fn; },
-    async fetch(url, opts) {
+    async fetch(url, opts = {}) {
+      if (!url.includes(page.endpoint)) {
+        // The new-version check re-fetches the page itself (no body).
+        assert.equal(opts.cache, 'no-store');
+        return { ok: true, text: async () => options.deployedHtml ?? loadPage(page) };
+      }
       assert.equal(opts.cache, 'no-store');
       assert.equal(opts.credentials, 'omit');
-      assert.ok(url.includes(page.endpoint), 'page must call its own API endpoint');
       const body = JSON.parse(opts.body);
       seen.push(body);
       if (responses[body.action] instanceof Error) throw responses[body.action];
@@ -105,7 +113,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
   const submitSearch = () => get('search-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, pagehide: eventHandlers.pagehide };
+  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, loc, pagehide: eventHandlers.pagehide, visibilitychange: eventHandlers.visibilitychange };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -300,12 +308,16 @@ for (const page of PAGES) {
     await app.login({ credential: 'fictional-google-id' });
     await tick();
     assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('toolbar').hidden, false);
     const search = app.seen.find(x => x.action === 'search_threads');
     assert.deepEqual({ query: search.query, page: search.page }, { query: '', page: 0 });
     const rows = app.get('list-results').children;
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].children[0].textContent, '架空の用件');
     assert.equal(rows[0].className, 'thread-row unread');
+    assert.equal(rows[0].children[0].className, 'avatar');
+    assert.equal(rows[0].children[0].textContent, 'S');
+    assert.equal(rows[0].children[1].children[0].children[0].textContent, 'Sender Fixture');
+    assert.equal(rows[0].children[1].children[1].textContent, '架空の用件');
     assert.equal(app.get('list-next').disabled, true);
     assert.equal(app.get('list-prev').disabled, true);
   });
@@ -375,5 +387,32 @@ for (const page of PAGES) {
     assert.equal(app.get('list').hidden, true);
     assert.equal(app.get('list-results').children.length, 0);
     assert.equal(app.get('thread-messages').children.length, 0);
+  });
+
+  test(`[${page.label}] no update bar while the deployed page matches or has no stamp`, async () => {
+    const same = harness(page);
+    await tick();
+    assert.equal(same.get('update-bar').hidden, true);
+    const unstamped = harness(page, 'preview', '', { deployedHtml: '<html><body>no stamp</body></html>' });
+    await tick();
+    assert.equal(unstamped.get('update-bar').hidden, true);
+  });
+
+  test(`[${page.label}] a newer deployed build shows the update bar and reloads with a cache buster`, async () => {
+    const deployedHtml = loadPage(page).replace('__BUILD_SHA__', 'a'.repeat(40));
+    const app = harness(page, 'preview', '', { deployedHtml });
+    await tick();
+    assert.equal(app.get('update-bar').hidden, false);
+    await app.click('update-apply');
+    assert.match(app.loc.replaced, /^\/gmail\/\?v=\d+$/);
+  });
+
+  test(`[${page.label}] the update reload keeps the open mail parameter`, async () => {
+    const deployedHtml = loadPage(page).replace('__BUILD_SHA__', 'b'.repeat(40));
+    const app = harness(page, 'preview', '?m=msgfixture1', { deployedHtml });
+    await tick();
+    assert.equal(app.get('update-bar').hidden, false);
+    await app.click('update-apply');
+    assert.match(app.loc.replaced, /^\/gmail\/\?m=msgfixture1&v=\d+$/);
   });
 }

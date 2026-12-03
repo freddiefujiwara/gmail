@@ -7,66 +7,99 @@
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>Gmail ステージング｜ログイン確認</title>
   <style>
-    /* Shared dashboard patterns from /health and /social. */
+    /* Gmail (SP web) look: light by default; dark follows Gmail's dark theme. */
     :root {
-      font-family: Inter, "Hiragino Kaku Gothic ProN", "Hiragino Sans", sans-serif;
+      font-family: Roboto, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Arial, sans-serif;
       line-height: 1.5;
-      --bg: #0b1120; --text: #e5e7eb; --muted: #94a3b8;
-      --surface: #111827; --surface-elevated: #1f2937; --border: #334155;
-      --primary: #3b82f6; --error: #fca5a5;
+      --bg: #ffffff; --text: #202124; --muted: #5f6368;
+      --surface: #ffffff; --surface-elevated: #f2f6fc; --border: #dadce0;
+      --primary: #1a73e8; --error: #d93025;
     }
-    :root[data-theme="light"] {
-      --bg: #f8fafc; --text: #1f2937; --muted: #64748b;
-      --surface: #fff; --surface-elevated: #f8fafc; --border: #e2e8f0;
-      --primary: #2563eb; --error: #b91c1c;
+    :root[data-theme="dark"] {
+      --bg: #202124; --text: #e8eaed; --muted: #9aa0a6;
+      --surface: #202124; --surface-elevated: #303134; --border: #5f6368;
+      --primary: #8ab4f8; --error: #f28b82;
     }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--text); }
-    .layout { max-width: 1200px; margin: 0 auto; padding: 16px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
-    .header h1 { margin: 0; font-size: clamp(1.25rem, 2.8vw, 1.75rem); }
+    .layout { max-width: 1200px; margin: 0 auto; padding: 12px 16px; }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+    .header h1 { margin: 0; font-size: 1.375rem; font-weight: 400; }
     .header-actions { display: flex; align-items: center; gap: 12px; }
     .header-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
-    .theme-toggle { border: 1px solid var(--border); background: var(--surface-elevated); color: var(--text);
-      border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
-    .theme-toggle:hover { border-color: var(--primary); }
-    .table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      padding: 12px; margin-bottom: 16px; overflow-x: auto; }
-    .auth-gate { padding: 20px; }
-    .section-title { margin: 0 0 8px; }
+    .theme-toggle { border: 1px solid var(--border); background: var(--surface); color: var(--primary);
+      border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 0.875rem; cursor: pointer; white-space: nowrap; }
+    .theme-toggle:hover { background: var(--surface-elevated); }
+    .theme-toggle:disabled { color: var(--muted); background: var(--surface); cursor: default; }
+    .table-wrap { background: var(--surface); margin-bottom: 16px; }
+    .auth-gate { padding: 8px 0; }
+    .section-title { margin: 0 0 8px; font-size: 1.25rem; font-weight: 400; }
     .meta { color: var(--muted); }
     .error { color: var(--error); }
     .google-login-button { margin: 16px 0 8px; }
     [hidden] { display: none !important; }
     fieldset { padding: 0; margin: 0 0 16px; border: 0; }
-    label { display: block; margin-bottom: 12px; }
-    input, textarea { display: block; width: 100%; max-width: 640px; margin-top: 4px; padding: 8px;
-      border: 1px solid var(--border); border-radius: 8px; color: var(--text);
-      background: var(--surface-elevated); font: inherit; font-size: 16px; }
+    label { display: block; margin-bottom: 12px; color: var(--muted); font-size: 0.875rem; }
+    input, textarea { display: block; width: 100%; margin-top: 4px; padding: 8px 0;
+      border: 0; border-bottom: 1px solid var(--border); border-radius: 0; color: var(--text);
+      background: transparent; font: inherit; font-size: 16px; }
+    input:focus, textarea:focus { outline: none; border-bottom: 2px solid var(--primary); }
     textarea { min-height: 9rem; resize: vertical; }
+    dt { color: var(--muted); font-size: 0.875rem; }
     dd { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .search-bar { display: flex; align-items: center; gap: 8px; background: var(--surface-elevated);
+      border-radius: 999px; padding: 4px 16px; box-shadow: 0 1px 3px rgba(60,64,67,.25); margin-bottom: 12px; }
+    .search-bar .search-icon { color: var(--muted); flex: none; display: flex; }
+    .search-bar label { flex: 1; margin: 0; }
+    .search-bar input { border: 0; padding: 8px 0; background: transparent; }
+    .search-bar input:focus { border: 0; }
     .chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-    .thread-row { display: block; width: 100%; text-align: left; border: 1px solid var(--border);
-      background: var(--surface-elevated); color: var(--text); border-radius: 8px;
-      padding: 10px 12px; margin-bottom: 8px; font: inherit; cursor: pointer; }
-    .thread-row:hover { border-color: var(--primary); }
-    .thread-row .row-subject { display: block; overflow-wrap: anywhere; }
-    .thread-row.unread .row-subject { font-weight: 700; }
-    .thread-row .row-meta, .thread-row .row-snippet { display: block; color: var(--muted);
-      font-size: 0.875rem; overflow-wrap: anywhere; }
-    .thread-message { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
-    .thread-message .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+    .chip-row .theme-toggle { color: var(--text); }
+    .thread-row { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left;
+      border: 0; border-bottom: 1px solid var(--border); background: var(--surface-elevated);
+      color: var(--text); padding: 12px 8px; font: inherit; cursor: pointer; }
+    .thread-row.unread { background: var(--surface); }
+    .avatar { flex: none; width: 40px; height: 40px; border-radius: 50%; color: #ffffff;
+      display: flex; align-items: center; justify-content: center; font-size: 1.125rem; }
+    .row-main { flex: 1; min-width: 0; display: block; }
+    .row-top { display: flex; justify-content: space-between; gap: 8px; }
+    .row-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row-date { color: var(--muted); font-size: 0.75rem; flex: none; }
+    .thread-row.unread .row-from, .thread-row.unread .row-subject { font-weight: 700; }
+    .thread-row.unread .row-date { color: var(--primary); font-weight: 700; }
+    .row-subject { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row-snippet { display: block; color: var(--muted); font-size: 0.875rem;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .thread-message { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+    .msg-head { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+    .msg-head .avatar { width: 32px; height: 32px; font-size: 0.95rem; }
+    .msg-from { font-weight: 700; }
+    .msg-date { color: var(--muted); font-size: 0.75rem; }
+    .thread-message .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+    .fab { position: fixed; right: 16px; bottom: 24px; z-index: 10;
+      background: var(--surface); color: var(--primary); border: 0; border-radius: 16px;
+      box-shadow: 0 4px 12px rgba(60,64,67,.35); padding: 14px 20px;
+      font: inherit; font-weight: 700; cursor: pointer; }
+    /* 新しい版が配信されたときの通知バー（/asset・/reader と同じ仕組み）。 */
+    .update-bar { display: flex; align-items: center; justify-content: center; gap: 12px;
+      padding: 8px 16px; margin-bottom: 16px; background: var(--surface-elevated);
+      color: var(--text); font-weight: 700; font-size: 0.9rem;
+      border: 1px solid var(--border); border-radius: 12px; }
+    .update-bar-button { border: 1px solid var(--primary); background: var(--primary); color: #fff;
+      border-radius: 999px; padding: 4px 16px; font: inherit; font-size: 0.85rem; cursor: pointer; }
     @media (max-width: 700px) {
-      .layout { padding: 12px; }
-      .header { flex-direction: column; align-items: stretch; }
-      .header-actions { justify-content: space-between; flex-wrap: wrap; }
+      .layout { padding: 8px 12px; }
     }
   </style>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <div class="layout">
+    <div id="update-bar" class="update-bar" role="status" hidden>
+      <span>新しい版があります</span>
+      <button id="update-apply" type="button" class="update-bar-button">更新</button>
+    </div>
     <header class="header">
       <h1>Gmail</h1>
       <div class="header-actions">
@@ -76,7 +109,6 @@
       </div>
     </header>
     <main>
-      <p class="meta">ステージング · ログイン確認</p>
       <section id="gate" class="table-wrap auth-gate">
         <h2 class="section-title">Googleログインが必要です</h2>
         <p class="meta">許可されたアカウントでサインインしてください。</p>
@@ -84,18 +116,21 @@
         <p id="status" class="meta" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
         <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
       </section>
-      <section id="list" class="table-wrap auth-gate" hidden>
-        <h2 class="section-title">メール一覧</h2>
+      <section id="toolbar" hidden>
         <form id="search-form">
-          <label>検索 <input id="search-query" maxlength="200" placeholder="from:〇〇 subject:〇〇 has:attachment など、Gmailの検索と同じ書き方で"></label>
+          <div class="search-bar">
+            <span class="search-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14"/></svg></span>
+            <label><span hidden>検索</span><input id="search-query" maxlength="200" placeholder="メールを検索"></label>
+          </div>
           <div class="chip-row">
             <button id="chip-all" type="button" class="theme-toggle">すべて</button>
             <button id="chip-inbox" type="button" class="theme-toggle">受信トレイ</button>
             <button id="chip-unread" type="button" class="theme-toggle">未読</button>
             <button id="chip-attachment" type="button" class="theme-toggle">添付あり</button>
-            <button type="submit" class="theme-toggle">検索</button>
           </div>
         </form>
+      </section>
+      <section id="list" class="table-wrap auth-gate" hidden>
         <p id="list-status" class="meta" role="status" aria-live="polite"></p>
         <div id="list-results"></div>
         <div class="pager">
@@ -103,6 +138,7 @@
           <span id="list-page" class="meta"></span>
           <button id="list-next" class="theme-toggle" type="button">次のページ</button>
         </div>
+        <button id="fab-compose" type="button" class="fab">✎ 作成</button>
       </section>
       <section id="thread" class="table-wrap auth-gate" hidden>
         <button id="thread-back" class="theme-toggle" type="button">一覧に戻る</button>
@@ -173,6 +209,10 @@
     (() => {
       const clientId = '728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com';
       const endpoint = 'https://script.google.com/macros/s/AKfycbyHWWeIjv6FjcQtxoHXPB1oYNxEv8o-Wu2Z4kuSQU1QU1ldsavN5_BfiI-aiTcmjRic1g/exec';
+      // The deploy stamps the commit id here (see pages.yml). An
+      // unstamped page (a local copy) never matches the extraction
+      // pattern, so the new-version check stays silent there.
+      const appBuild = '__BUILD_SHA__';
       const status = document.getElementById('status');
       const gate = document.getElementById('gate');
       let active = 0;
@@ -185,8 +225,8 @@
         toggle.textContent = theme === 'light' ? 'ダーク' : 'ライト';
       }
 
-      let initialTheme = 'dark';
-      try { if (localStorage.getItem(themeKey) === 'light') initialTheme = 'light'; } catch {}
+      let initialTheme = 'light';
+      try { if (localStorage.getItem(themeKey) === 'dark') initialTheme = 'dark'; } catch {}
       setTheme(initialTheme);
       toggle.addEventListener('click', () => {
         const theme = root.dataset.theme === 'light' ? 'dark' : 'light';
@@ -519,12 +559,14 @@
       });
 
       const list = get('list');
+      const toolbar = get('toolbar');
       const listResults = get('list-results');
       const listStatus = get('list-status');
       const threadView = get('thread');
       const threadMessages = get('thread-messages');
       const threadStatus = get('thread-status');
       list.hidden = true;
+      toolbar.hidden = true;
       threadView.hidden = true;
       let listGeneration = 0;
       let threadGeneration = 0;
@@ -544,6 +586,36 @@
         const date = new Date(iso);
         return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ja-JP');
       }
+      // Gmail-style list date: a time for today, a month/day otherwise.
+      function formatListDate(iso) {
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return '';
+        const now = new Date();
+        const sameDay = date.getFullYear() === now.getFullYear() &&
+          date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+        return sameDay
+          ? date.toLocaleTimeString('ja-JP', { hour: 'numeric', minute: '2-digit' })
+          : date.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' });
+      }
+      function senderName(from) {
+        const match = /^\s*"?([^"<]+?)"?\s*</.exec(from || '');
+        const name = (match ? match[1] : String(from || '').replace(/[<>]/g, '')).trim();
+        return name || '(差出人不明)';
+      }
+      const AVATAR_COLORS = ['#f44336', '#e91e63', '#9c27b0', '#673ab7', '#3f51b5', '#2196f3',
+        '#009688', '#4caf50', '#ef6c00', '#795548', '#607d8b', '#d81b60'];
+      function avatarElement(from) {
+        const name = senderName(from);
+        let hash = 0;
+        for (const character of String(from || name)) {
+          hash = (hash * 31 + character.codePointAt(0)) % 9973;
+        }
+        const avatar = document.createElement('span');
+        avatar.className = 'avatar';
+        avatar.textContent = [...name][0].toUpperCase();
+        avatar.style.background = AVATAR_COLORS[hash % AVATAR_COLORS.length];
+        return avatar;
+      }
 
       function showList() {
         threadGeneration++;
@@ -559,20 +631,31 @@
           const row = document.createElement('button');
           row.type = 'button';
           row.className = item.isUnread ? 'thread-row unread' : 'thread-row';
+          row.appendChild(avatarElement(item.from));
+          const main = document.createElement('span');
+          main.className = 'row-main';
+          const top = document.createElement('span');
+          top.className = 'row-top';
+          const from = document.createElement('span');
+          from.className = 'row-from';
+          from.textContent = senderName(item.from);
+          const date = document.createElement('span');
+          date.className = 'row-date';
+          date.textContent = formatListDate(item.date) +
+            (item.messageCount > 1 ? ' · ' + String(item.messageCount) + '件' : '');
+          top.appendChild(from);
+          top.appendChild(date);
           const subject = document.createElement('span');
           subject.className = 'row-subject';
           subject.textContent = item.subject || '(件名なし)';
-          const meta = document.createElement('span');
-          meta.className = 'row-meta';
-          meta.textContent = [item.from || '', formatDate(item.date),
-            item.messageCount > 1 ? String(item.messageCount) + '件' : '',
-            item.hasAttachment ? '添付あり' : ''].filter(Boolean).join(' · ');
           const snippet = document.createElement('span');
           snippet.className = 'row-snippet';
-          snippet.textContent = item.snippet || '';
-          row.appendChild(subject);
-          row.appendChild(meta);
-          row.appendChild(snippet);
+          snippet.textContent = [item.snippet || '', item.hasAttachment ? '添付あり' : '']
+            .filter(Boolean).join(' · ');
+          main.appendChild(top);
+          main.appendChild(subject);
+          main.appendChild(snippet);
+          row.appendChild(main);
           row.addEventListener('click', () => { void openThread(item.threadId); });
           listResults.appendChild(row);
         }
@@ -617,9 +700,19 @@
         for (const message of messages) {
           const block = document.createElement('article');
           block.className = 'thread-message';
-          const head = document.createElement('p');
-          head.className = 'meta';
-          head.textContent = [message.from || '', formatDate(message.date)].filter(Boolean).join(' · ');
+          const head = document.createElement('div');
+          head.className = 'msg-head';
+          head.appendChild(avatarElement(message.from));
+          const headText = document.createElement('span');
+          const fromLine = document.createElement('span');
+          fromLine.className = 'msg-from';
+          fromLine.textContent = senderName(message.from);
+          const dateLine = document.createElement('span');
+          dateLine.className = 'msg-date';
+          dateLine.textContent = ' ' + formatDate(message.date);
+          headText.appendChild(fromLine);
+          headText.appendChild(dateLine);
+          head.appendChild(headText);
           const body = document.createElement('div');
           body.className = 'msg-body';
           body.textContent = message.body || '';
@@ -711,11 +804,16 @@
       get('thread-back').addEventListener('click', showList);
       get('detail-back').addEventListener('click', showList);
       get('compose-back').addEventListener('click', showList);
+      get('fab-compose').addEventListener('click', () => {
+        if (composeSession) compose.hidden = false;
+        get('draft-to').focus();
+      });
 
       function clearList() {
         listGeneration++;
         threadGeneration++;
         list.hidden = true;
+        toolbar.hidden = true;
         threadView.hidden = true;
         listResults.replaceChildren();
         threadMessages.replaceChildren();
@@ -756,6 +854,7 @@
       async function enterSession(attempt, sessionToken) {
         detailSession = sessionToken;
         gate.hidden = true;
+        toolbar.hidden = false;
         try {
           const config = await post({ action: 'compose_status', sessionToken });
           if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
@@ -798,6 +897,57 @@
         }
       }
 
+      // New-version notice, the same mechanism as /asset and /reader.
+      // A page kept open on the phone keeps running its first-loaded
+      // code, so on load and on returning to the foreground (at most
+      // once per 5 minutes) the page re-fetches itself without cache
+      // and compares the build stamp the deploy wrote into it. Only a
+      // definite mismatch shows the bar; any failure stays silent.
+      const updateBar = get('update-bar');
+      updateBar.hidden = true;
+      let updateKnown = false;
+      let lastVersionCheckAt = 0;
+      const VERSION_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+      function deployedBuild(html) {
+        if (typeof html !== 'string') return null;
+        const match = /const appBuild = '([0-9a-f]{40})'/.exec(html);
+        return match ? match[1] : null;
+      }
+
+      async function maybeCheckForNewVersion() {
+        if (updateKnown) return;
+        const now = Date.now();
+        if (now - lastVersionCheckAt < VERSION_CHECK_INTERVAL_MS) return;
+        lastVersionCheckAt = now;
+        try {
+          const response = await fetch(location.pathname, { cache: 'no-store' });
+          if (!response.ok) return;
+          const deployed = deployedBuild(await response.text());
+          if (deployed && deployed !== appBuild) {
+            updateKnown = true;
+            updateBar.hidden = false;
+          }
+        } catch { /* Stay silent when the check cannot be made. */ }
+      }
+
+      // Reload the same page with a cache-busting query so the fresh
+      // HTML is really fetched. The existing query (such as ?m= for
+      // the open mail) is preserved; only the v parameter is replaced.
+      function buildReloadUrl() {
+        const kept = (location.search || '').replace(/^\?/, '').split('&')
+          .filter(part => part !== '' && !/^v=/.test(part));
+        kept.push('v=' + String(Date.now()));
+        return location.pathname + '?' + kept.join('&') + (location.hash || '');
+      }
+
+      get('update-apply').addEventListener('click', () => {
+        location.replace(buildReloadUrl());
+      });
+      addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'hidden') void maybeCheckForNewVersion();
+      });
+
       addEventListener('load', () => {
         const gis = window.google?.accounts?.id;
         if (!gis) {
@@ -807,6 +957,7 @@
         gis.initialize({ client_id: clientId, callback: check, auto_select: false });
         gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', locale: 'ja' });
         void restoreSession();
+        void maybeCheckForNewVersion();
       });
     })();
   </script>

@@ -40,11 +40,22 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   const get = id => {
     if (!elements.has(id)) elements.set(id, {
       hidden: id === 'compose' || id === 'draft-review', disabled: false, dataset: {},
-      events: {}, addEventListener(name, handler) { this.events[name] = handler; },
+      events: {}, children: [],
+      addEventListener(name, handler) { this.events[name] = handler; },
+      appendChild(child) { this.children.push(child); return child; },
+      replaceChildren(...nodes) { this.children = nodes; },
       focus() {}, reset() { for (const i of ['to', 'subject', 'message']) get('draft-' + i).value = ''; },
     });
     return elements.get(id);
   };
+  const createElement = () => ({
+    hidden: false, disabled: false, dataset: {}, children: [], events: {},
+    className: '', textContent: '', value: '', type: '',
+    addEventListener(name, handler) { this.events[name] = handler; },
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren(...nodes) { this.children = nodes; },
+    focus() {},
+  });
   const responses = {
     exchange_session: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
     validate_session: { ok: true },
@@ -59,12 +70,23 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     prepare_reply: { ok: true, mode, confirmation: 'reply-proof-fixture',
       preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply' } },
     confirm_reply: { ok: true, mode, sent: mode === 'send' },
+    search_threads: { ok: true, page: 0, pageSize: 25, hasMore: false, threads: [{
+      threadId: 'threadfixture1', subject: '架空の用件',
+      from: 'Sender Fixture <sender@example.test>', date: '2026-11-28T03:00:00.000Z',
+      snippet: '架空の本文です', messageCount: 1, isUnread: true, hasAttachment: false,
+    }] },
+    thread_detail: { ok: true, thread: { id: 'threadfixture1', subject: '架空の用件', messages: [{
+      id: 'msgfixture1', subject: '架空の用件',
+      from: 'Sender Fixture <sender@example.test>', to: 'owner@example.test',
+      date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
+      attachments: [],
+    }] } },
     ...(options.responses || {}),
   };
   vm.runInNewContext(code, {
     localStorage: storage,
     location: { search },
-    document: { getElementById: get, documentElement: { dataset: {} } },
+    document: { getElementById: get, createElement, documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
     addEventListener(event, fn) { eventHandlers[event] = fn; },
@@ -81,8 +103,9 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   eventHandlers.load();
   const submit = () => get('draft-form').events.submit({ preventDefault() {} });
   const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
+  const submitSearch = () => get('search-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, submitReply, click, responses, store, pagehide: eventHandlers.pagehide };
+  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, pagehide: eventHandlers.pagehide };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -269,5 +292,88 @@ for (const page of PAGES) {
     await tick();
     assert.equal(app.get('gate').hidden, false);
     assert.equal(app.store.has(page.sessionKey), false);
+  });
+
+  test(`[${page.label}] login without a message link lands on the list and searches all mail`, async () => {
+    const app = harness(page);
+    assert.equal(app.get('list').hidden, true);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('list').hidden, false);
+    const search = app.seen.find(x => x.action === 'search_threads');
+    assert.deepEqual({ query: search.query, page: search.page }, { query: '', page: 0 });
+    const rows = app.get('list-results').children;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].children[0].textContent, '架空の用件');
+    assert.equal(rows[0].className, 'thread-row unread');
+    assert.equal(app.get('list-next').disabled, true);
+    assert.equal(app.get('list-prev').disabled, true);
+  });
+
+  test(`[${page.label}] search submits the typed query and chips fill it in`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    app.get('search-query').value = 'from:boss@example.test';
+    await app.submitSearch();
+    await tick();
+    const typed = app.seen.filter(x => x.action === 'search_threads').at(-1);
+    assert.equal(typed.query, 'from:boss@example.test');
+    assert.equal(typed.page, 0);
+    await app.click('chip-unread');
+    await tick();
+    assert.equal(app.get('search-query').value, 'is:unread');
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, 'is:unread');
+  });
+
+  test(`[${page.label}] paging follows hasMore and keeps the query`, async () => {
+    const app = harness(page);
+    app.responses.search_threads = { ok: true, page: 0, pageSize: 25, hasMore: true, threads: [] };
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('list-next').disabled, false);
+    await app.click('list-next');
+    await tick();
+    const next = app.seen.filter(x => x.action === 'search_threads').at(-1);
+    assert.equal(next.page, 1);
+    assert.equal(app.get('list-page').textContent, '2 ページ');
+    assert.equal(app.get('list-prev').disabled, false);
+  });
+
+  test(`[${page.label}] opening a thread renders its messages and hands a message to the reply flow`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    assert.equal(app.seen.find(x => x.action === 'thread_detail').threadId, 'threadfixture1');
+    assert.equal(app.get('thread').hidden, false);
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('thread-subject').textContent, '架空の用件');
+    const blocks = app.get('thread-messages').children;
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].children[1].textContent, '架空の本文です');
+    const replyButton = blocks[0].children.at(-1);
+    await replyButton.events.click();
+    await tick();
+    assert.equal(app.get('thread').hidden, true);
+    assert.equal(app.get('detail').hidden, false);
+    assert.equal(app.seen.find(x => x.action === 'message_detail').messageId, 'msgfixture1');
+    assert.equal(app.get('detail-subject').textContent, '架空の用件');
+    await app.click('detail-back');
+    assert.equal(app.get('detail').hidden, true);
+    assert.equal(app.get('list').hidden, false);
+  });
+
+  test(`[${page.label}] leaving the page wipes the list and thread content`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('list-results').children.length, 1);
+    app.pagehide();
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('list-results').children.length, 0);
+    assert.equal(app.get('thread-messages').children.length, 0);
   });
 }

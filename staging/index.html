@@ -45,6 +45,18 @@
       background: var(--surface-elevated); font: inherit; font-size: 16px; }
     textarea { min-height: 9rem; resize: vertical; }
     dd { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .thread-row { display: block; width: 100%; text-align: left; border: 1px solid var(--border);
+      background: var(--surface-elevated); color: var(--text); border-radius: 8px;
+      padding: 10px 12px; margin-bottom: 8px; font: inherit; cursor: pointer; }
+    .thread-row:hover { border-color: var(--primary); }
+    .thread-row .row-subject { display: block; overflow-wrap: anywhere; }
+    .thread-row.unread .row-subject { font-weight: 700; }
+    .thread-row .row-meta, .thread-row .row-snippet { display: block; color: var(--muted);
+      font-size: 0.875rem; overflow-wrap: anywhere; }
+    .thread-message { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+    .thread-message .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+    .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
     @media (max-width: 700px) {
       .layout { padding: 12px; }
       .header { flex-direction: column; align-items: stretch; }
@@ -72,8 +84,35 @@
         <p id="status" class="meta" role="status" aria-live="polite">ログインボタンを読み込み中…</p>
         <noscript>ログインの確認にはJavaScriptが必要です。</noscript>
       </section>
+      <section id="list" class="table-wrap auth-gate" hidden>
+        <h2 class="section-title">メール一覧</h2>
+        <form id="search-form">
+          <label>検索 <input id="search-query" maxlength="200" placeholder="from:〇〇 subject:〇〇 has:attachment など、Gmailの検索と同じ書き方で"></label>
+          <div class="chip-row">
+            <button id="chip-all" type="button" class="theme-toggle">すべて</button>
+            <button id="chip-inbox" type="button" class="theme-toggle">受信トレイ</button>
+            <button id="chip-unread" type="button" class="theme-toggle">未読</button>
+            <button id="chip-attachment" type="button" class="theme-toggle">添付あり</button>
+            <button type="submit" class="theme-toggle">検索</button>
+          </div>
+        </form>
+        <p id="list-status" class="meta" role="status" aria-live="polite"></p>
+        <div id="list-results"></div>
+        <div class="pager">
+          <button id="list-prev" class="theme-toggle" type="button">前のページ</button>
+          <span id="list-page" class="meta"></span>
+          <button id="list-next" class="theme-toggle" type="button">次のページ</button>
+        </div>
+      </section>
+      <section id="thread" class="table-wrap auth-gate" hidden>
+        <button id="thread-back" class="theme-toggle" type="button">一覧に戻る</button>
+        <h2 id="thread-subject" class="section-title">スレッド</h2>
+        <p id="thread-status" class="meta" role="status" aria-live="polite"></p>
+        <div id="thread-messages"></div>
+      </section>
       <section id="compose" class="table-wrap auth-gate" hidden>
         <h2 class="section-title">メール作成の確認</h2>
+        <button id="compose-back" class="theme-toggle" type="button">一覧に戻る</button>
         <p id="compose-mode-note" class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
         <form id="draft-form">
           <fieldset id="draft-fields">
@@ -98,6 +137,7 @@
       </section>
       <section id="detail" class="table-wrap auth-gate" hidden>
         <h2 class="section-title">メールの詳細</h2>
+        <button id="detail-back" class="theme-toggle" type="button">一覧に戻る</button>
         <p id="detail-status" class="meta" role="status" aria-live="polite"></p>
         <div id="detail-content" hidden>
           <dl>
@@ -329,12 +369,15 @@
       replyReview.hidden = true;
       let detailSession;
       let preparedReply;
-      const detailId = (() => {
+      const urlDetailId = (() => {
         try {
           const match = /[?&]m=([A-Za-z0-9_-]{1,100})(?:[&#]|$)/.exec(location.search || '');
           return match ? match[1] : null;
         } catch { return null; }
       })();
+      // The message the detail screen currently shows: the URL's ?m=
+      // at first, then whichever message the thread view hands over.
+      let detailId = urlDetailId;
 
       function showDetailStatus(text, failed = false) {
         detailStatus.textContent = text;
@@ -475,7 +518,213 @@
         }
       });
 
-      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); });
+      const list = get('list');
+      const listResults = get('list-results');
+      const listStatus = get('list-status');
+      const threadView = get('thread');
+      const threadMessages = get('thread-messages');
+      const threadStatus = get('thread-status');
+      list.hidden = true;
+      threadView.hidden = true;
+      let listGeneration = 0;
+      let threadGeneration = 0;
+      let listPage = 0;
+      let listQuery = '';
+      let listHasMore = false;
+
+      function showListStatus(text, failed = false) {
+        listStatus.textContent = text;
+        listStatus.className = failed ? 'error' : 'meta';
+      }
+      function showThreadStatus(text, failed = false) {
+        threadStatus.textContent = text;
+        threadStatus.className = failed ? 'error' : 'meta';
+      }
+      function formatDate(iso) {
+        const date = new Date(iso);
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ja-JP');
+      }
+
+      function showList() {
+        threadGeneration++;
+        threadView.hidden = true;
+        detail.hidden = true;
+        list.hidden = false;
+        if (composeSession) compose.hidden = false;
+      }
+
+      function renderThreads(threads) {
+        listResults.replaceChildren();
+        for (const item of threads) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = item.isUnread ? 'thread-row unread' : 'thread-row';
+          const subject = document.createElement('span');
+          subject.className = 'row-subject';
+          subject.textContent = item.subject || '(件名なし)';
+          const meta = document.createElement('span');
+          meta.className = 'row-meta';
+          meta.textContent = [item.from || '', formatDate(item.date),
+            item.messageCount > 1 ? String(item.messageCount) + '件' : '',
+            item.hasAttachment ? '添付あり' : ''].filter(Boolean).join(' · ');
+          const snippet = document.createElement('span');
+          snippet.className = 'row-snippet';
+          snippet.textContent = item.snippet || '';
+          row.appendChild(subject);
+          row.appendChild(meta);
+          row.appendChild(snippet);
+          row.addEventListener('click', () => { void openThread(item.threadId); });
+          listResults.appendChild(row);
+        }
+      }
+
+      function updatePager() {
+        get('list-page').textContent = String(listPage + 1) + ' ページ';
+        get('list-prev').disabled = listPage === 0;
+        get('list-next').disabled = !listHasMore;
+      }
+
+      async function loadList(page, query) {
+        const current = detailSession;
+        if (!current) return;
+        const generation = ++listGeneration;
+        listPage = page;
+        listQuery = query;
+        showListStatus('検索中…');
+        try {
+          const result = await post({ action: 'search_threads', sessionToken: current, query, page });
+          if (generation !== listGeneration || current !== detailSession) return;
+          if (result?.ok !== true || !Array.isArray(result.threads)) {
+            renderThreads([]);
+            listHasMore = false;
+            updatePager();
+            showListStatus('検索できませんでした。', true);
+            return;
+          }
+          listHasMore = result.hasMore === true;
+          renderThreads(result.threads);
+          updatePager();
+          showListStatus(result.threads.length === 0 ? '該当するメールがありません。' : '');
+        } catch {
+          if (generation === listGeneration && current === detailSession) {
+            showListStatus('通信に失敗しました。', true);
+          }
+        }
+      }
+
+      function renderThreadMessages(messages) {
+        threadMessages.replaceChildren();
+        for (const message of messages) {
+          const block = document.createElement('article');
+          block.className = 'thread-message';
+          const head = document.createElement('p');
+          head.className = 'meta';
+          head.textContent = [message.from || '', formatDate(message.date)].filter(Boolean).join(' · ');
+          const body = document.createElement('div');
+          body.className = 'msg-body';
+          body.textContent = message.body || '';
+          block.appendChild(head);
+          block.appendChild(body);
+          if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+            const attach = document.createElement('p');
+            attach.className = 'meta';
+            attach.textContent = '添付: ' + message.attachments.map(a => a.name || 'ファイル').join('、');
+            block.appendChild(attach);
+          }
+          if (message.truncated) {
+            const note = document.createElement('p');
+            note.className = 'meta';
+            note.textContent = '本文が長いため、途中で区切って表示しています。';
+            block.appendChild(note);
+          }
+          const reply = document.createElement('button');
+          reply.type = 'button';
+          reply.className = 'theme-toggle';
+          reply.textContent = 'このメールに返信';
+          reply.addEventListener('click', () => openMessage(message.id));
+          block.appendChild(reply);
+          threadMessages.appendChild(block);
+        }
+      }
+
+      async function openThread(threadId) {
+        const current = detailSession;
+        if (!current || !threadId) return;
+        const generation = ++threadGeneration;
+        list.hidden = true;
+        compose.hidden = true;
+        detail.hidden = true;
+        threadView.hidden = false;
+        get('thread-subject').textContent = 'スレッド';
+        threadMessages.replaceChildren();
+        showThreadStatus('読み込み中…');
+        try {
+          const result = await post({ action: 'thread_detail', sessionToken: current, threadId });
+          if (generation !== threadGeneration || current !== detailSession) return;
+          if (result?.ok !== true || !result.thread || !Array.isArray(result.thread.messages)) {
+            showThreadStatus(result?.error === 'not_found'
+              ? 'スレッドが見つかりませんでした。' : 'スレッドを読み込めませんでした。', true);
+            return;
+          }
+          get('thread-subject').textContent = result.thread.subject || '(件名なし)';
+          renderThreadMessages(result.thread.messages);
+          showThreadStatus('');
+        } catch {
+          if (generation === threadGeneration && current === detailSession) {
+            showThreadStatus('通信に失敗しました。', true);
+          }
+        }
+      }
+
+      function openMessage(messageId) {
+        if (!messageId) return;
+        threadGeneration++;
+        threadView.hidden = true;
+        detailId = messageId;
+        detail.hidden = false;
+        detailContent.hidden = true;
+        replyFields.disabled = false;
+        replyConfirmButton.disabled = replyBackButton.disabled = false;
+        replyForm.reset();
+        clearReplyReview();
+        showReplyStatus('');
+        void loadDetail();
+      }
+
+      get('search-form').addEventListener('submit', event => {
+        event.preventDefault();
+        void loadList(0, get('search-query').value.trim());
+      });
+      for (const [id, query] of [['chip-all', ''], ['chip-inbox', 'in:inbox'],
+          ['chip-unread', 'is:unread'], ['chip-attachment', 'has:attachment']]) {
+        get(id).addEventListener('click', () => {
+          get('search-query').value = query;
+          void loadList(0, query);
+        });
+      }
+      get('list-prev').addEventListener('click', () => {
+        if (listPage > 0) void loadList(listPage - 1, listQuery);
+      });
+      get('list-next').addEventListener('click', () => {
+        if (listHasMore) void loadList(listPage + 1, listQuery);
+      });
+      get('thread-back').addEventListener('click', showList);
+      get('detail-back').addEventListener('click', showList);
+      get('compose-back').addEventListener('click', showList);
+
+      function clearList() {
+        listGeneration++;
+        threadGeneration++;
+        list.hidden = true;
+        threadView.hidden = true;
+        listResults.replaceChildren();
+        threadMessages.replaceChildren();
+        get('search-query').value = '';
+        showListStatus('');
+        showThreadStatus('');
+      }
+
+      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); clearList(); });
 
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
@@ -514,12 +763,15 @@
             setComposeMode(config.mode);
             // Arriving from a Reader link (?m=) is for reading and
             // replying to that one mail; the new-mail form stays hidden.
-            compose.hidden = Boolean(detailId);
+            compose.hidden = Boolean(urlDetailId);
           }
         } catch { /* The login status is independent of the compose preview. */ }
-        if (attempt === active && detailId) {
+        if (attempt === active && urlDetailId) {
           detail.hidden = false;
           void loadDetail();
+        } else if (attempt === active) {
+          list.hidden = false;
+          void loadList(0, '');
         }
       }
 

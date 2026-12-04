@@ -268,18 +268,35 @@
         status.className = state === 'error' ? 'error' : 'meta';
       }
 
+      class RequestFailure extends Error {
+        constructor(code) {
+          super(code);
+          this.code = code;
+        }
+      }
+
       async function post(body) {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: JSON.stringify(body),
-          credentials: 'omit',
-          cache: 'no-store',
-          referrerPolicy: 'no-referrer',
-          signal: AbortSignal.timeout(20000),
-        });
-        if (!response.ok) throw new Error('Unexpected response');
-        return response.json();
+        const signal = AbortSignal.timeout(20000);
+        let failure = 'NETWORK';
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: JSON.stringify(body),
+            credentials: 'omit',
+            cache: 'no-store',
+            referrerPolicy: 'no-referrer',
+            signal,
+          });
+          failure = 'HTTP';
+          if (!response.ok) throw new RequestFailure(failure);
+          failure = 'JSON';
+          return await response.json();
+        } catch (error) {
+          // Use only fixed, non-sensitive codes. Never surface raw errors,
+          // URLs, session tokens, or any part of the API response.
+          throw new RequestFailure(signal.aborted || error?.name === 'TimeoutError' ? 'TIMEOUT' : failure);
+        }
       }
 
       // Same pattern as /ai/: the 30-day session token is kept in
@@ -839,6 +856,7 @@
         listPage = page;
         listQuery = query;
         showListStatus('検索中…');
+        let rendering = false;
         try {
           const result = await (pending ?? post({ action: 'search_threads', sessionToken: current, query, page }));
           if (generation !== listGeneration || current !== detailSession) return;
@@ -849,14 +867,22 @@
             showListStatus('検索できませんでした。', true);
             return;
           }
+          rendering = true;
           listHasMore = result.hasMore === true;
           renderThreads(result.threads);
           updatePager();
           showListStatus(result.threads.length === 0 ? '該当するメールがありません。' : '');
-        } catch {
-          if (generation === listGeneration && current === detailSession) {
-            showListStatus('通信に失敗しました。', true);
-          }
+        } catch (error) {
+          if (generation !== listGeneration || current !== detailSession) return;
+          const code = rendering ? 'RENDER' : error instanceof RequestFailure ? error.code : 'NETWORK';
+          const message = {
+            TIMEOUT: '一覧の読み込みが時間内に終わりませんでした。',
+            NETWORK: '一覧の通信に失敗しました。',
+            HTTP: '一覧のリクエストにサーバーが正常に応答しませんでした。',
+            JSON: '一覧の応答を読み取れませんでした。',
+            RENDER: '取得した一覧を表示できませんでした。',
+          }[code];
+          showListStatus(message + '（LIST-' + code + '）', true);
         }
       }
 

@@ -418,6 +418,22 @@ for (const page of PAGES) {
     assert.equal(app.get('list-prev').disabled, false);
   });
 
+  test(`[${page.label}] re-tapping the selected chip asks the server for a fresh list`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const searches = () => app.seen.filter(x => x.action === 'search_threads');
+    assert.ok(searches().length >= 1);
+    assert.equal(searches().at(-1).fresh, undefined);
+    await app.click('chip-unread');
+    await tick();
+    assert.equal(searches().at(-1).fresh, undefined);
+    await app.click('chip-unread');
+    await tick();
+    assert.equal(searches().at(-1).fresh, true);
+    assert.equal(searches().at(-1).query, 'is:unread');
+  });
+
   test(`[${page.label}] URLs in a message body render as clickable links`, async () => {
     const body = '詳細は https://example.test/guide?p=1 を見てください（予備は https://example.test/x）。';
     const message = { id: 'msgfixture1', subject: '架空の用件', from: 'Sender Fixture <sender@example.test>',

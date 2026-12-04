@@ -21,6 +21,13 @@ const PAGES = [
   },
 ];
 
+function composedText(el) {
+  if (!el) return '';
+  if (el.nodeType === 3) return el.textContent;
+  if (Array.isArray(el.children) && el.children.length > 0) return el.children.map(composedText).join('');
+  return el.textContent || '';
+}
+
 function loadPage(page) {
   return fs.readFileSync(path.join(__dirname, '..', page.file), 'utf8');
 }
@@ -48,7 +55,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     });
     return elements.get(id);
   };
-  const createElement = () => ({
+  const createElement = tag => ({
+    tagName: String(tag || '').toUpperCase(),
     hidden: false, disabled: false, dataset: {}, children: [], events: {},
     className: '', textContent: '', value: '', type: '', style: {},
     addEventListener(name, handler) { this.events[name] = handler; },
@@ -107,7 +115,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     localStorage: storage,
     location: loc,
     history: historyStub,
-    document: { getElementById: get, createElement, documentElement: { dataset: {} } },
+    document: { getElementById: get, createElement, createTextNode: text => ({ nodeType: 3, textContent: String(text), children: [] }), documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
     addEventListener(event, fn) { eventHandlers[event] = fn; },
@@ -212,7 +220,7 @@ for (const page of PAGES) {
     assert.equal(app.get('detail').hidden, false);
     assert.equal(app.get('detail-content').hidden, false);
     assert.equal(app.get('detail-subject').textContent, '架空の用件');
-    assert.equal(app.get('detail-body').textContent, '架空の本文です');
+    assert.equal(composedText(app.get('detail-body')), '架空の本文です');
     assert.equal(app.seen.find(x => x.action === 'message_detail').messageId, 'msgfixture1');
     app.get('reply-message').value = 'fixture reply';
     await app.submitReply();
@@ -369,6 +377,35 @@ for (const page of PAGES) {
     assert.equal(app.get('list-prev').disabled, false);
   });
 
+  test(`[${page.label}] URLs in a message body render as clickable links`, async () => {
+    const body = '詳細は https://example.test/guide?p=1 を見てください（予備は https://example.test/x）。';
+    const message = { id: 'msgfixture1', subject: '架空の用件', from: 'Sender Fixture <sender@example.test>',
+      to: 'owner@example.test', date: '2026-11-28T03:00:00.000Z', body, truncated: false };
+    const app = harness(page, 'preview', '?m=msgfixture1', { responses: {
+      message_detail: { ok: true, message },
+      thread_detail: { ok: true, thread: { id: 'threadfixture1', subject: '架空の用件',
+        messages: [{ ...message, isUnread: true, attachments: [] }] } },
+    } });
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const detailBody = app.get('detail-body');
+    assert.equal(composedText(detailBody), body);
+    const links = detailBody.children.filter(node => node.tagName === 'A');
+    assert.deepEqual(links.map(a => a.href), ['https://example.test/guide?p=1', 'https://example.test/x']);
+    assert.equal(links[0].textContent, 'https://example.test/guide?p=1');
+    assert.equal(links[0].target, '_blank');
+    assert.equal(links[0].rel, 'noopener noreferrer');
+    await app.click('detail-back');
+    await tick();
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    const threadBody = app.get('thread-messages').children[0].children[1];
+    assert.equal(composedText(threadBody), body);
+    assert.deepEqual(threadBody.children.filter(node => node.tagName === 'A').map(a => a.href),
+      ['https://example.test/guide?p=1', 'https://example.test/x']);
+  });
+
   test(`[${page.label}] opening a thread renders its messages and hands a message to the reply flow`, async () => {
     const app = harness(page);
     await app.login({ credential: 'fictional-google-id' });
@@ -382,7 +419,7 @@ for (const page of PAGES) {
     assert.equal(app.get('thread-subject').textContent, '架空の用件');
     const blocks = app.get('thread-messages').children;
     assert.equal(blocks.length, 1);
-    assert.equal(blocks[0].children[1].textContent, '架空の本文です');
+    assert.equal(composedText(blocks[0].children[1]), '架空の本文です');
     const replyButton = blocks[0].children.at(-1);
     await replyButton.events.click();
     await tick();
@@ -549,16 +586,16 @@ for (const page of PAGES) {
     } });
     await app.login({ credential: 'fictional-google-id' });
     assert.equal(app.get('draft-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('draft-cc').value, 'ff@ze.gs');
+    assert.equal(app.get('draft-cc').value, 'owner@example.test');
     app.get('draft-to').value = 'desk@example.test';
     app.get('draft-subject').value = 'Test';
     app.get('draft-message').value = 'fixture';
     await app.submit();
     const prepare = app.seen.find(x => x.action === 'prepare_compose');
     assert.equal(prepare.from, 'rakuten@ze.gs');
-    assert.equal(prepare.cc, 'ff@ze.gs');
+    assert.equal(prepare.cc, 'owner@example.test');
     assert.equal(app.get('review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('review-cc').textContent, 'ff@ze.gs');
+    assert.equal(app.get('review-cc').textContent, 'owner@example.test');
     await app.click('draft-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_compose');
     assert.equal(confirm.from, 'rakuten@ze.gs');
@@ -576,20 +613,20 @@ for (const page of PAGES) {
         date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
       } },
       prepare_reply: { ok: true, mode: 'send', confirmation: 'reply-proof-fixture',
-        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'ff@ze.gs' } },
+        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'owner@example.test' } },
     } });
     await app.login({ credential: 'fictional-google-id' });
     await tick();
     assert.equal(app.get('reply-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-cc').value, 'ff@ze.gs');
+    assert.equal(app.get('reply-cc').value, 'owner@example.test');
     app.get('reply-message').value = 'fixture reply';
     await app.submitReply();
     assert.equal(app.get('reply-review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-review-cc').textContent, 'ff@ze.gs');
+    assert.equal(app.get('reply-review-cc').textContent, 'owner@example.test');
     await app.click('reply-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_reply');
     assert.equal(confirm.from, 'rakuten@ze.gs');
-    assert.equal(confirm.cc, 'ff@ze.gs');
+    assert.equal(confirm.cc, 'owner@example.test');
   });
 }
 

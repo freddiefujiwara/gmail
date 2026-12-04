@@ -832,7 +832,7 @@
         get('list-next').disabled = !listHasMore;
       }
 
-      async function loadList(page, query) {
+      async function loadList(page, query, pending) {
         const current = detailSession;
         if (!current) return;
         const generation = ++listGeneration;
@@ -840,7 +840,7 @@
         listQuery = query;
         showListStatus('検索中…');
         try {
-          const result = await post({ action: 'search_threads', sessionToken: current, query, page });
+          const result = await (pending ?? post({ action: 'search_threads', sessionToken: current, query, page }));
           if (generation !== listGeneration || current !== detailSession) return;
           if (result?.ok !== true || !Array.isArray(result.threads)) {
             renderThreads([]);
@@ -1022,6 +1022,15 @@
         if (query !== listQuery) void loadList(0, query);
       });
 
+      function prefetchInitialList(sessionToken) {
+        if (urlDetailId || urlThreadId) return;
+        const pending = post({ action: 'search_threads', sessionToken, query: urlQuery ?? '', page: 0 });
+        // The API authorizes the read independently. Don't render or retain
+        // anything from it if the separate session check rejects the login.
+        void pending.catch(() => {});
+        return pending;
+      }
+
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
         const attempt = ++active;
@@ -1035,7 +1044,9 @@
             display('ログインを拒否しました。許可アカウントと設定を確認してください。', 'error');
             return;
           }
-          const result = await post({ action: 'validate_session', sessionToken: issued.sessionToken });
+          const validating = post({ action: 'validate_session', sessionToken: issued.sessionToken });
+          const firstPage = prefetchInitialList(issued.sessionToken);
+          const result = await validating;
           if (attempt !== active) return;
           if (result?.ok !== true) {
             display('セッションの確認に失敗しました。', 'error');
@@ -1043,17 +1054,25 @@
           }
           display('ログイン確認に成功しました。', 'success');
           saveSession(issued.sessionToken, issued.expiresAt);
-          await enterSession(attempt, issued.sessionToken);
+          await enterSession(attempt, issued.sessionToken, firstPage);
         } catch {
           if (attempt === active) display('通信に失敗しました。このブラウザから接続できるか確認してください。', 'error');
         }
       }
 
-      async function enterSession(attempt, sessionToken) {
+      async function enterSession(attempt, sessionToken, firstPage) {
         detailSession = sessionToken;
         gate.hidden = true;
         toolbar.hidden = false;
         get('share-open').hidden = false;
+        const startsOnList = !urlDetailId && !urlThreadId;
+        if (startsOnList) {
+          const query = urlQuery ?? '';
+          list.hidden = false;
+          get('search-query').value = query;
+          selectChipForQuery(query);
+          void loadList(0, query, firstPage);
+        }
         try {
           const config = await post({ action: 'compose_status', sessionToken });
           if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
@@ -1065,7 +1084,7 @@
             applyComposeDefaults();
             // Arriving from a Reader link (?m=) is for reading and
             // replying to that one mail; the new-mail form stays hidden.
-            compose.hidden = Boolean(urlDetailId);
+            compose.hidden = startsOnList ? list.hidden : Boolean(urlDetailId);
           }
         } catch { /* The login status is independent of the compose preview. */ }
         if (attempt === active && urlDetailId) {
@@ -1073,16 +1092,6 @@
           void loadDetail();
         } else if (attempt === active && urlThreadId) {
           void openThread(urlThreadId, false);
-        } else if (attempt === active) {
-          list.hidden = false;
-          if (urlQuery !== null) {
-            get('search-query').value = urlQuery;
-            selectChipForQuery(urlQuery);
-            void loadList(0, urlQuery);
-          } else {
-            selectChip('all');
-            void loadList(0, '');
-          }
         }
       }
 
@@ -1095,7 +1104,9 @@
         const attempt = ++active;
         display('ログインを確認中…');
         try {
-          const result = await post({ action: 'validate_session', sessionToken: stored.sessionToken });
+          const validating = post({ action: 'validate_session', sessionToken: stored.sessionToken });
+          const firstPage = prefetchInitialList(stored.sessionToken);
+          const result = await validating;
           if (attempt !== active) return;
           if (result?.ok !== true) {
             dropStoredSession();
@@ -1103,7 +1114,7 @@
             return;
           }
           display('ログイン確認に成功しました。', 'success');
-          await enterSession(attempt, stored.sessionToken);
+          await enterSession(attempt, stored.sessionToken, firstPage);
         } catch {
           if (attempt === active) display('Googleアカウントを選んでください。');
         }

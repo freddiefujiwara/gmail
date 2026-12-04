@@ -549,16 +549,16 @@ for (const page of PAGES) {
     } });
     await app.login({ credential: 'fictional-google-id' });
     assert.equal(app.get('draft-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('draft-cc').value, 'owner@example.test');
+    assert.equal(app.get('draft-cc').value, 'ff@ze.gs');
     app.get('draft-to').value = 'desk@example.test';
     app.get('draft-subject').value = 'Test';
     app.get('draft-message').value = 'fixture';
     await app.submit();
     const prepare = app.seen.find(x => x.action === 'prepare_compose');
     assert.equal(prepare.from, 'rakuten@ze.gs');
-    assert.equal(prepare.cc, 'owner@example.test');
+    assert.equal(prepare.cc, 'ff@ze.gs');
     assert.equal(app.get('review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('review-cc').textContent, 'owner@example.test');
+    assert.equal(app.get('review-cc').textContent, 'ff@ze.gs');
     await app.click('draft-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_compose');
     assert.equal(confirm.from, 'rakuten@ze.gs');
@@ -576,20 +576,20 @@ for (const page of PAGES) {
         date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
       } },
       prepare_reply: { ok: true, mode: 'send', confirmation: 'reply-proof-fixture',
-        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'owner@example.test' } },
+        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'ff@ze.gs' } },
     } });
     await app.login({ credential: 'fictional-google-id' });
     await tick();
     assert.equal(app.get('reply-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-cc').value, 'owner@example.test');
+    assert.equal(app.get('reply-cc').value, 'ff@ze.gs');
     app.get('reply-message').value = 'fixture reply';
     await app.submitReply();
     assert.equal(app.get('reply-review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-review-cc').textContent, 'owner@example.test');
+    assert.equal(app.get('reply-review-cc').textContent, 'ff@ze.gs');
     await app.click('reply-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_reply');
     assert.equal(confirm.from, 'rakuten@ze.gs');
-    assert.equal(confirm.cc, 'owner@example.test');
+    assert.equal(confirm.cc, 'ff@ze.gs');
   });
 }
 

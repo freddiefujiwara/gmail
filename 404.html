@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Gmail</title>
+<script>
+  // GitHub Pages has no server-side routing: a deep link such as
+  // /gmail/m/<id> lands here. Bounce it to the app root with the
+  // rest of the path in the query (?/<path>); index.html restores
+  // the path from the query and routes on it. The staging tree
+  // keeps its extra segment.
+  (function () {
+    var path = location.pathname;
+    var root = path.indexOf('/gmail/staging/') === 0 ? '/gmail/staging/' : '/gmail/';
+    var rest = path.slice(root.length);
+    if (!rest) { location.replace(root); return; }
+    var query = location.search ? '&' + location.search.slice(1).replace(/&/g, '~and~') : '';
+    location.replace(root + '?/' + rest.replace(/&/g, '~and~') + query + location.hash);
+  })();
+</script>
+</head>
+<body></body>
+</html>

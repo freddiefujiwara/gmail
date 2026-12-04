@@ -109,7 +109,7 @@
       <div class="header-actions">
         <div class="header-buttons">
           <button id="theme-toggle" class="theme-toggle" type="button">ライト</button>
-          <button id="magic-open" class="theme-toggle" type="button" hidden>リンク発行</button>
+          <button id="share-open" class="theme-toggle" type="button" hidden>共有リンク</button>
         </div>
       </div>
     </header>
@@ -151,14 +151,14 @@
         <p id="thread-status" class="meta" role="status" aria-live="polite"></p>
         <div id="thread-messages"></div>
       </section>
-      <section id="magic" class="table-wrap" hidden>
-      <h2 class="section-title">マジックリンク</h2>
+      <section id="share" class="table-wrap" hidden>
+      <h2 class="section-title">共有リンク</h2>
       <p class="meta">このリンクを開くと、Googleでログインしなくてもこの画面に入れます。有効期限は発行から1か月です。再発行すると、前のリンクは使えなくなります。</p>
-      <label>リンク <input id="magic-url" readonly></label>
-      <p id="magic-status" class="meta" role="status" aria-live="polite"></p>
+      <label>リンク <input id="share-url" readonly></label>
+      <p id="share-status" class="meta" role="status" aria-live="polite"></p>
       <div class="header-buttons">
-        <button id="magic-issue" class="theme-toggle" type="button">リンクを発行する</button>
-        <button id="magic-close" class="theme-toggle" type="button">閉じる</button>
+        <button id="share-issue" class="theme-toggle" type="button">リンクを発行する</button>
+        <button id="share-close" class="theme-toggle" type="button">閉じる</button>
       </div>
     </section>
     <section id="compose" class="table-wrap auth-gate" hidden>
@@ -424,21 +424,57 @@
       replyReview.hidden = true;
       let detailSession;
       let preparedReply;
-      const urlDetailId = (() => {
+      // GitHub Pages serves 404.html for app paths such as
+      // /gmail/m/<id>; 404.html bounces them back as ?/<path>.
+      // Restore the real path before routing on it.
+      try {
+        if ((location.search || '').startsWith('?/')) {
+          const decoded = location.search.slice(1).split('&')
+            .map(part => part.replace(/~and~/g, '&')).join('?');
+          history.replaceState(null, '', location.pathname.replace(/\/?$/, '') + decoded + (location.hash || ''));
+        }
+      } catch {}
+      const appBase = (location.pathname || '').startsWith('/gmail/staging/')
+        ? '/gmail/staging/' : '/gmail/';
+      function parseRoute() {
+        const path = (location.pathname || '').slice(appBase.length);
+        const detail = /^m\/([A-Za-z0-9_-]{1,100})$/.exec(path);
+        if (detail) return { detailId: detail[1], threadId: null, query: null };
+        const thread = /^t\/([A-Za-z0-9_-]{1,100})$/.exec(path);
+        if (thread) return { detailId: null, threadId: thread[1], query: null };
+        if (path.startsWith('search/')) {
+          try { return { detailId: null, threadId: null, query: decodeURIComponent(path.slice(7)) }; }
+          catch { return { detailId: null, threadId: null, query: null }; }
+        }
+        return { detailId: null, threadId: null, query: null };
+      }
+      const initialRoute = parseRoute();
+      // The path form /gmail/m/<id> is canonical; ?m= stays as the
+      // legacy form for links issued before the move to paths.
+      const urlDetailId = initialRoute.detailId || (() => {
         try {
           const match = /[?&]m=([A-Za-z0-9_-]{1,100})(?:[&#]|$)/.exec(location.search || '');
           return match ? match[1] : null;
         } catch { return null; }
       })();
+      const urlThreadId = initialRoute.threadId;
+      const urlQuery = initialRoute.query;
+      function setRoute(path) {
+        try { history.pushState(null, '', appBase + path); } catch {}
+      }
+      function listRoute(query) {
+        return query ? 'search/' + encodeURIComponent(query) : '';
+      }
       // The message the detail screen currently shows: the URL's ?m=
       // at first, then whichever message the thread view hands over.
       let detailId = urlDetailId;
-      // A magic link (#magic=<token>) signs in without Google. The
-      // token lives in the fragment, so it is never sent to a server
-      // as part of a page request.
-      const magicToken = (() => {
+      // A share link (#share=<token>, the same shape as the other
+      // apps' temporary share links) signs in without Google. The
+      // token lives in the fragment, so it is never sent to a
+      // server as part of a page request.
+      const shareToken = (() => {
         try {
-          const match = /^#magic=([0-9a-f]{64})$/.exec(location.hash || '');
+          const match = /^#share=([0-9a-f]{64})$/.exec(location.hash || '');
           return match ? match[1] : null;
         } catch { return null; }
       })();
@@ -641,7 +677,7 @@
         return avatar;
       }
 
-      function showList() {
+      function showList(updateUrl) {
         threadGeneration++;
         threadView.hidden = true;
         detail.hidden = true;
@@ -654,6 +690,7 @@
           get('search-query').value = '';
           void loadList(0, '');
         }
+        if (updateUrl !== false) setRoute(listRoute(listQuery));
       }
 
       function renderThreads(threads) {
@@ -771,9 +808,10 @@
         }
       }
 
-      async function openThread(threadId) {
+      async function openThread(threadId, updateUrl) {
         const current = detailSession;
         if (!current || !threadId) return;
+        if (updateUrl !== false) setRoute('t/' + threadId);
         const generation = ++threadGeneration;
         list.hidden = true;
         compose.hidden = true;
@@ -800,8 +838,9 @@
         }
       }
 
-      function openMessage(messageId) {
+      function openMessage(messageId, updateUrl) {
         if (!messageId) return;
+        if (updateUrl !== false) setRoute('m/' + messageId);
         threadGeneration++;
         threadView.hidden = true;
         detailId = messageId;
@@ -832,12 +871,14 @@
         event.preventDefault();
         const query = get('search-query').value.trim();
         selectChipForQuery(query);
+        setRoute(listRoute(query));
         void loadList(0, query);
       });
       for (const [id, name, query] of CHIPS) {
         get(id).addEventListener('click', () => {
           get('search-query').value = query;
           selectChip(name);
+          setRoute(listRoute(query));
           void loadList(0, query);
         });
       }
@@ -870,7 +911,19 @@
         showThreadStatus('');
       }
 
-      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); clearList(); clearMagic(); });
+      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); clearList(); clearShare(); });
+
+      addEventListener('popstate', () => {
+        if (!detailSession) return;
+        const route = parseRoute();
+        if (route.detailId) { openMessage(route.detailId, false); return; }
+        if (route.threadId) { void openThread(route.threadId, false); return; }
+        const query = route.query ?? '';
+        get('search-query').value = query;
+        selectChipForQuery(query);
+        showList(false);
+        if (query !== listQuery) void loadList(0, query);
+      });
 
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
@@ -903,7 +956,7 @@
         detailSession = sessionToken;
         gate.hidden = true;
         toolbar.hidden = false;
-        get('magic-open').hidden = false;
+        get('share-open').hidden = false;
         try {
           const config = await post({ action: 'compose_status', sessionToken });
           if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
@@ -917,10 +970,18 @@
         if (attempt === active && urlDetailId) {
           detail.hidden = false;
           void loadDetail();
+        } else if (attempt === active && urlThreadId) {
+          void openThread(urlThreadId, false);
         } else if (attempt === active) {
-          selectChip('all');
           list.hidden = false;
-          void loadList(0, '');
+          if (urlQuery !== null) {
+            get('search-query').value = urlQuery;
+            selectChipForQuery(urlQuery);
+            void loadList(0, urlQuery);
+          } else {
+            selectChip('all');
+            void loadList(0, '');
+          }
         }
       }
 
@@ -998,11 +1059,11 @@
         if (document.visibilityState !== 'hidden') void maybeCheckForNewVersion();
       });
 
-      async function enterWithMagic() {
+      async function enterWithShare() {
         const attempt = ++active;
-        display('マジックリンクでログインを確認中…');
+        display('共有リンクでログインを確認中…');
         try {
-          const result = await post({ action: 'exchange_magic', token: magicToken });
+          const result = await post({ action: 'validate_share', share_token: shareToken });
           if (attempt !== active || result?.ok !== true ||
               typeof result.sessionToken !== 'string' || !result.sessionToken) return false;
           saveSession(result.sessionToken, result.expiresAt);
@@ -1013,34 +1074,34 @@
         } catch { return false; }
       }
 
-      const magicPanel = get('magic');
-      const magicUrl = get('magic-url');
-      const magicStatus = get('magic-status');
-      get('magic-open').addEventListener('click', () => { magicPanel.hidden = false; });
-      get('magic-close').addEventListener('click', () => { magicPanel.hidden = true; });
-      get('magic-issue').addEventListener('click', async () => {
+      const sharePanel = get('share');
+      const shareUrl = get('share-url');
+      const shareStatus = get('share-status');
+      get('share-open').addEventListener('click', () => { sharePanel.hidden = false; });
+      get('share-close').addEventListener('click', () => { sharePanel.hidden = true; });
+      get('share-issue').addEventListener('click', async () => {
         if (!detailSession) return;
-        magicStatus.textContent = '発行中…';
+        shareStatus.textContent = '発行中…';
         try {
-          const result = await post({ action: 'issue_magic_link', sessionToken: detailSession });
+          const result = await post({ action: 'issue_share_link', sessionToken: detailSession });
           if (result?.ok === true && typeof result.token === 'string') {
-            magicUrl.value = location.origin + location.pathname + '#magic=' + result.token;
-            magicStatus.textContent = '発行しました。有効期限は ' + formatDate(result.expiresAt) + ' までです。';
+            shareUrl.value = location.origin + appBase + '#share=' + result.token;
+            shareStatus.textContent = '発行しました。有効期限は ' + formatDate(result.expiresAt) + ' までです。';
           } else {
-            magicStatus.textContent = '発行できませんでした。';
+            shareStatus.textContent = '発行できませんでした。';
           }
-        } catch { magicStatus.textContent = '発行できませんでした。'; }
+        } catch { shareStatus.textContent = '発行できませんでした。'; }
       });
-      function clearMagic() {
-        magicPanel.hidden = true;
-        get('magic-open').hidden = true;
-        magicUrl.value = '';
-        magicStatus.textContent = '';
+      function clearShare() {
+        sharePanel.hidden = true;
+        get('share-open').hidden = true;
+        shareUrl.value = '';
+        shareStatus.textContent = '';
       }
 
       addEventListener('load', async () => {
-        if (magicToken) {
-          const entered = await enterWithMagic();
+        if (shareToken) {
+          const entered = await enterWithShare();
           if (entered) {
             void maybeCheckForNewVersion();
             return;
@@ -1054,7 +1115,7 @@
         gis.initialize({ client_id: clientId, callback: check, auto_select: false });
         gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', locale: 'ja' });
         await restoreSession();
-        if (magicToken) display('マジックリンクが無効か、期限が切れています。', 'error');
+        if (shareToken) display('共有リンクが無効か、期限が切れています。', 'error');
         void maybeCheckForNewVersion();
       });
     })();

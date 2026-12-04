@@ -58,8 +58,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   });
   const responses = {
     exchange_session: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
-    exchange_magic: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
-    issue_magic_link: { ok: true, token: 'ab'.repeat(32), expiresAt: '2027-01-03T00:00:00.000Z' },
+    validate_share: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
+    issue_share_link: { ok: true, token: 'ab'.repeat(32), expiresAt: '2027-01-03T00:00:00.000Z' },
     validate_session: { ok: true },
     compose_status: mode ? { ok: true, mode } : { ok: false },
     prepare_compose: { ok: true, mode, confirmation: 'proof-fixture' },
@@ -86,13 +86,27 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     ...(options.responses || {}),
   };
   const loc = {
-    search, pathname: '/gmail/', hash: options.hash ?? '', origin: 'https://freddiefujiwara.com',
+    search, pathname: options.pathname ?? '/gmail/', hash: options.hash ?? '',
+    origin: 'https://freddiefujiwara.com',
     replaced: null,
     replace(url) { this.replaced = url; },
+  };
+  const historyUrls = [];
+  const applyUrl = url => {
+    if (typeof url !== 'string') return;
+    const parsed = new URL(url, 'https://freddiefujiwara.com');
+    loc.pathname = parsed.pathname;
+    loc.search = parsed.search;
+    loc.hash = parsed.hash;
+  };
+  const historyStub = {
+    pushState(_state, _title, url) { historyUrls.push(url); applyUrl(url); },
+    replaceState(_state, _title, url) { historyUrls.push(url); applyUrl(url); },
   };
   vm.runInNewContext(code, {
     localStorage: storage,
     location: loc,
+    history: historyStub,
     document: { getElementById: get, createElement, documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
@@ -116,7 +130,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
   const submitSearch = () => get('search-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, loc, pagehide: eventHandlers.pagehide, visibilitychange: eventHandlers.visibilitychange };
+  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, loc, historyUrls, popstate: eventHandlers.popstate, pagehide: eventHandlers.pagehide, visibilitychange: eventHandlers.visibilitychange };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -409,42 +423,84 @@ for (const page of PAGES) {
     assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, '');
   });
 
-  test(`[${page.label}] a magic link in the URL hash signs in without Google`, async () => {
+  test(`[${page.label}] a share link in the URL hash signs in without Google`, async () => {
     const token = 'cd'.repeat(32);
-    const app = harness(page, 'preview', '', { hash: '#magic=' + token });
+    const app = harness(page, 'preview', '', { hash: '#share=' + token });
     await tick();
-    const exchange = app.seen.find(x => x.action === 'exchange_magic');
-    assert.equal(exchange.token, token);
+    const exchange = app.seen.find(x => x.action === 'validate_share');
+    assert.equal(exchange.share_token, token);
     assert.ok(!app.seen.some(x => x.action === 'exchange_session'));
     assert.equal(app.get('gate').hidden, true);
     assert.equal(app.get('list').hidden, false);
     assert.equal(JSON.parse(app.store.get(page.sessionKey)).sessionToken, 'session-fixture');
   });
 
-  test(`[${page.label}] an invalid magic link falls back to Google sign-in with an error`, async () => {
+  test(`[${page.label}] an invalid share link falls back to Google sign-in with an error`, async () => {
     const app = harness(page, 'preview', '', {
-      hash: '#magic=' + 'cd'.repeat(32),
-      responses: { exchange_magic: { ok: false } },
+      hash: '#share=' + 'cd'.repeat(32),
+      responses: { validate_share: { ok: false } },
     });
     await tick();
     assert.equal(app.get('gate').hidden, false);
-    assert.match(app.get('status').textContent, /マジックリンクが無効か、期限が切れています/);
+    assert.match(app.get('status').textContent, /共有リンクが無効か、期限が切れています/);
   });
 
-  test(`[${page.label}] issuing a magic link shows the one-month URL`, async () => {
+  test(`[${page.label}] issuing a share link shows the one-month URL`, async () => {
     const app = harness(page);
     await app.login({ credential: 'fictional-google-id' });
     await tick();
-    assert.equal(app.get('magic-open').hidden, false);
-    await app.click('magic-open');
-    assert.equal(app.get('magic').hidden, false);
-    await app.click('magic-issue');
+    assert.equal(app.get('share-open').hidden, false);
+    await app.click('share-open');
+    assert.equal(app.get('share').hidden, false);
+    await app.click('share-issue');
     await tick();
-    const issue = app.seen.find(x => x.action === 'issue_magic_link');
+    const issue = app.seen.find(x => x.action === 'issue_share_link');
     assert.equal(issue.sessionToken, 'session-fixture');
-    assert.equal(app.get('magic-url').value,
-      'https://freddiefujiwara.com/gmail/#magic=' + 'ab'.repeat(32));
-    assert.match(app.get('magic-status').textContent, /発行しました/);
+    assert.equal(app.get('share-url').value,
+      'https://freddiefujiwara.com/gmail/#share=' + 'ab'.repeat(32));
+    assert.match(app.get('share-status').textContent, /発行しました/);
+  });
+
+  test(`[${page.label}] a mail path opens the detail, and the legacy query form still works`, async () => {
+    const byPath = harness(page, 'preview', '', { pathname: '/gmail/m/msgfixture1' });
+    await byPath.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(byPath.get('detail').hidden, false);
+    assert.equal(byPath.seen.find(x => x.action === 'message_detail').messageId, 'msgfixture1');
+    const bounced = harness(page, 'preview', '?/m/msgfixture1');
+    await bounced.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(bounced.get('detail').hidden, false);
+    assert.equal(bounced.loc.pathname, '/gmail/m/msgfixture1');
+  });
+
+  test(`[${page.label}] a thread path opens the thread and a search path fills the list`, async () => {
+    const byThread = harness(page, 'preview', '', { pathname: '/gmail/t/threadfixture1' });
+    await byThread.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(byThread.get('thread').hidden, false);
+    assert.equal(byThread.seen.find(x => x.action === 'thread_detail').threadId, 'threadfixture1');
+    const bySearch = harness(page, 'preview', '', { pathname: '/gmail/search/is%3Aunread' });
+    await bySearch.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(bySearch.get('list').hidden, false);
+    assert.equal(bySearch.seen.filter(x => x.action === 'search_threads').at(-1).query, 'is:unread');
+    assert.match(bySearch.get('chip-unread').className, /chip-selected/);
+  });
+
+  test(`[${page.label}] navigating updates the URL and popstate returns to the list`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    assert.equal(app.loc.pathname, '/gmail/t/threadfixture1');
+    app.loc.pathname = '/gmail/';
+    app.popstate();
+    await tick();
+    assert.equal(app.get('thread').hidden, true);
+    assert.equal(app.get('list').hidden, false);
   });
 
   test(`[${page.label}] leaving the page wipes the list and thread content`, async () => {
@@ -485,3 +541,10 @@ for (const page of PAGES) {
     assert.match(app.loc.replaced, /^\/gmail\/\?m=msgfixture1&v=\d+$/);
   });
 }
+
+test('404.html bounces deep links back to the app root in query form', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '404.html'), 'utf8');
+  assert.ok(html.includes("'/gmail/staging/'"));
+  assert.ok(html.includes("'?/' + rest"));
+  assert.ok(html.includes('~and~'));
+});

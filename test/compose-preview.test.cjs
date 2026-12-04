@@ -301,6 +301,45 @@ for (const page of PAGES) {
     assert.equal(validate.sessionToken, 'stored-token');
   });
 
+  test(`[${page.label}] loads the first page during session validation without displaying it early`, async () => {
+    let finishValidation;
+    const validating = new Promise(resolve => { finishValidation = resolve; });
+    const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
+    const app = harness(page, 'preview', '', { seed, responses: { validate_session: validating } });
+    await tick();
+    assert.equal(app.seen.find(x => x.action === 'search_threads')?.sessionToken, 'stored-token');
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('list-results').children.length, 0);
+    finishValidation({ ok: true });
+    await tick();
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('list-results').children.length, 1);
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').length, 1);
+  });
+
+  test(`[${page.label}] displays mail while compose settings are still pending`, async () => {
+    let finishCompose;
+    const configuring = new Promise(resolve => { finishCompose = resolve; });
+    const app = harness(page, 'preview', '', { pathname: '/gmail/search/is%3Aunread',
+      responses: { compose_status: configuring } });
+    const loggingIn = app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('list-results').children.length, 1);
+    assert.equal(app.get('compose').hidden, true);
+    const first = app.seen.filter(x => x.action === 'search_threads');
+    assert.equal(first.length, 1);
+    assert.equal(first[0].query, 'is:unread');
+
+    // A late compose response must not reopen the form over a thread.
+    await app.get('list-results').children[0].events.click();
+    await tick();
+    finishCompose({ ok: true, mode: 'preview' });
+    await loggingIn;
+    assert.equal(app.get('thread').hidden, false);
+    assert.equal(app.get('compose').hidden, true);
+  });
+
   test(`[${page.label}] a stored session restores the detail view from a link`, async () => {
     const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
     const app = harness(page, 'send', '?m=msgfixture1', { seed });
@@ -325,6 +364,8 @@ for (const page of PAGES) {
     await tick();
     assert.equal(app.get('gate').hidden, false);
     assert.equal(app.store.has(page.sessionKey), false);
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('list-results').children.length, 0);
   });
 
   test(`[${page.label}] login without a message link lands on the list and searches all mail`, async () => {

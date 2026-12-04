@@ -58,6 +58,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   });
   const responses = {
     exchange_session: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
+    exchange_magic: { ok: true, sessionToken: 'session-fixture', expiresAt: '2999-01-01T00:00:00.000Z' },
+    issue_magic_link: { ok: true, token: 'ab'.repeat(32), expiresAt: '2027-01-03T00:00:00.000Z' },
     validate_session: { ok: true },
     compose_status: mode ? { ok: true, mode } : { ok: false },
     prepare_compose: { ok: true, mode, confirmation: 'proof-fixture' },
@@ -84,7 +86,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     ...(options.responses || {}),
   };
   const loc = {
-    search, pathname: '/gmail/', hash: '', replaced: null,
+    search, pathname: '/gmail/', hash: options.hash ?? '', origin: 'https://freddiefujiwara.com',
+    replaced: null,
     replace(url) { this.replaced = url; },
   };
   vm.runInNewContext(code, {
@@ -376,6 +379,72 @@ for (const page of PAGES) {
     await app.click('detail-back');
     assert.equal(app.get('detail').hidden, true);
     assert.equal(app.get('list').hidden, false);
+  });
+
+  test(`[${page.label}] chips show the selection, and returning with no selection falls back to all`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.match(app.get('chip-all').className, /chip-selected/);
+    await app.click('chip-unread');
+    await tick();
+    assert.match(app.get('chip-unread').className, /chip-selected/);
+    assert.doesNotMatch(app.get('chip-all').className, /chip-selected/);
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    await app.click('thread-back');
+    assert.match(app.get('chip-unread').className, /chip-selected/);
+    app.get('search-query').value = 'from:boss@example.test';
+    await app.submitSearch();
+    await tick();
+    assert.doesNotMatch(app.get('chip-unread').className, /chip-selected/);
+    assert.doesNotMatch(app.get('chip-all').className, /chip-selected/);
+    const row2 = app.get('list-results').children[0];
+    await row2.events.click();
+    await tick();
+    await app.click('thread-back');
+    await tick();
+    assert.match(app.get('chip-all').className, /chip-selected/);
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, '');
+  });
+
+  test(`[${page.label}] a magic link in the URL hash signs in without Google`, async () => {
+    const token = 'cd'.repeat(32);
+    const app = harness(page, 'preview', '', { hash: '#magic=' + token });
+    await tick();
+    const exchange = app.seen.find(x => x.action === 'exchange_magic');
+    assert.equal(exchange.token, token);
+    assert.ok(!app.seen.some(x => x.action === 'exchange_session'));
+    assert.equal(app.get('gate').hidden, true);
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(JSON.parse(app.store.get(page.sessionKey)).sessionToken, 'session-fixture');
+  });
+
+  test(`[${page.label}] an invalid magic link falls back to Google sign-in with an error`, async () => {
+    const app = harness(page, 'preview', '', {
+      hash: '#magic=' + 'cd'.repeat(32),
+      responses: { exchange_magic: { ok: false } },
+    });
+    await tick();
+    assert.equal(app.get('gate').hidden, false);
+    assert.match(app.get('status').textContent, /マジックリンクが無効か、期限が切れています/);
+  });
+
+  test(`[${page.label}] issuing a magic link shows the one-month URL`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(app.get('magic-open').hidden, false);
+    await app.click('magic-open');
+    assert.equal(app.get('magic').hidden, false);
+    await app.click('magic-issue');
+    await tick();
+    const issue = app.seen.find(x => x.action === 'issue_magic_link');
+    assert.equal(issue.sessionToken, 'session-fixture');
+    assert.equal(app.get('magic-url').value,
+      'https://freddiefujiwara.com/gmail/#magic=' + 'ab'.repeat(32));
+    assert.match(app.get('magic-status').textContent, /発行しました/);
   });
 
   test(`[${page.label}] leaving the page wipes the list and thread content`, async () => {

@@ -832,7 +832,7 @@
         get('list-next').disabled = !listHasMore;
       }
 
-      async function loadList(page, query, pending) {
+      async function loadList(page, query, pending, fresh) {
         const current = detailSession;
         if (!current) return;
         const generation = ++listGeneration;
@@ -840,7 +840,7 @@
         listQuery = query;
         showListStatus('検索中…');
         try {
-          const result = await (pending ?? post({ action: 'search_threads', sessionToken: current, query, page }));
+          const result = await (pending ?? post({ action: 'search_threads', sessionToken: current, query, page, ...(fresh ? { fresh: true } : {}) }));
           if (generation !== listGeneration || current !== detailSession) return;
           if (result?.ok !== true || !Array.isArray(result.threads)) {
             renderThreads([]);
@@ -969,14 +969,15 @@
         const query = get('search-query').value.trim();
         selectChipForQuery(query);
         setRoute(listRoute(query));
-        void loadList(0, query);
+        void loadList(0, query, undefined, query === listQuery);
       });
       for (const [id, name, query] of CHIPS) {
         get(id).addEventListener('click', () => {
+          const fresh = selectedChip === name && listQuery === query;
           get('search-query').value = query;
           selectChip(name);
           setRoute(listRoute(query));
-          void loadList(0, query);
+          void loadList(0, query, undefined, fresh);
         });
       }
       get('list-prev').addEventListener('click', () => {

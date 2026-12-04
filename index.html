@@ -55,6 +55,7 @@
     .search-bar input { border: 0; padding: 8px 0; background: transparent; }
     .search-bar input:focus { outline: none; }
     .chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .chip-row .theme-toggle.chip-selected { background: var(--primary); border-color: var(--primary); color: #ffffff; }
     #list { background: transparent; border: 0; padding: 0; }
     .thread-row { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left;
       border: 0; border-bottom: 1px solid var(--border); background: transparent;
@@ -108,6 +109,7 @@
       <div class="header-actions">
         <div class="header-buttons">
           <button id="theme-toggle" class="theme-toggle" type="button">ライト</button>
+          <button id="magic-open" class="theme-toggle" type="button" hidden>リンク発行</button>
         </div>
       </div>
     </header>
@@ -149,7 +151,17 @@
         <p id="thread-status" class="meta" role="status" aria-live="polite"></p>
         <div id="thread-messages"></div>
       </section>
-      <section id="compose" class="table-wrap auth-gate" hidden>
+      <section id="magic" class="table-wrap" hidden>
+      <h2 class="section-title">マジックリンク</h2>
+      <p class="meta">このリンクを開くと、Googleでログインしなくてもこの画面に入れます。有効期限は発行から1か月です。再発行すると、前のリンクは使えなくなります。</p>
+      <label>リンク <input id="magic-url" readonly></label>
+      <p id="magic-status" class="meta" role="status" aria-live="polite"></p>
+      <div class="header-buttons">
+        <button id="magic-issue" class="theme-toggle" type="button">リンクを発行する</button>
+        <button id="magic-close" class="theme-toggle" type="button">閉じる</button>
+      </div>
+    </section>
+    <section id="compose" class="table-wrap auth-gate" hidden>
         <h2 class="section-title">メール作成の確認</h2>
         <button id="compose-back" class="theme-toggle" type="button">一覧に戻る</button>
         <p id="compose-mode-note" class="meta">架空の宛先・件名・本文でお試しください。この画面からメールは送られません。</p>
@@ -421,6 +433,15 @@
       // The message the detail screen currently shows: the URL's ?m=
       // at first, then whichever message the thread view hands over.
       let detailId = urlDetailId;
+      // A magic link (#magic=<token>) signs in without Google. The
+      // token lives in the fragment, so it is never sent to a server
+      // as part of a page request.
+      const magicToken = (() => {
+        try {
+          const match = /^#magic=([0-9a-f]{64})$/.exec(location.hash || '');
+          return match ? match[1] : null;
+        } catch { return null; }
+      })();
 
       function showDetailStatus(text, failed = false) {
         detailStatus.textContent = text;
@@ -626,6 +647,13 @@
         detail.hidden = true;
         list.hidden = false;
         if (composeSession) compose.hidden = false;
+        // Back on the list with nothing selected (for example after
+        // arriving from a mail link), すべて becomes the selection.
+        if (!selectedChip) {
+          selectChip('all');
+          get('search-query').value = '';
+          void loadList(0, '');
+        }
       }
 
       function renderThreads(threads) {
@@ -787,14 +815,29 @@
         void loadDetail();
       }
 
+      const CHIPS = [['chip-all', 'all', ''], ['chip-inbox', 'inbox', 'in:inbox'],
+        ['chip-unread', 'unread', 'is:unread'], ['chip-attachment', 'attachment', 'has:attachment']];
+      let selectedChip = null;
+      function selectChip(name) {
+        selectedChip = name;
+        for (const [id, chipName] of CHIPS) {
+          get(id).className = 'theme-toggle' + (chipName === name ? ' chip-selected' : '');
+        }
+      }
+      function selectChipForQuery(query) {
+        const found = CHIPS.find(([, , chipQuery]) => chipQuery === query);
+        selectChip(found ? found[1] : null);
+      }
       get('search-form').addEventListener('submit', event => {
         event.preventDefault();
-        void loadList(0, get('search-query').value.trim());
+        const query = get('search-query').value.trim();
+        selectChipForQuery(query);
+        void loadList(0, query);
       });
-      for (const [id, query] of [['chip-all', ''], ['chip-inbox', 'in:inbox'],
-          ['chip-unread', 'is:unread'], ['chip-attachment', 'has:attachment']]) {
+      for (const [id, name, query] of CHIPS) {
         get(id).addEventListener('click', () => {
           get('search-query').value = query;
+          selectChip(name);
           void loadList(0, query);
         });
       }
@@ -821,11 +864,13 @@
         listResults.replaceChildren();
         threadMessages.replaceChildren();
         get('search-query').value = '';
+        selectedChip = null;
+        for (const [id] of CHIPS) get(id).className = 'theme-toggle';
         showListStatus('');
         showThreadStatus('');
       }
 
-      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); clearList(); });
+      addEventListener('pagehide', () => { active++; clearCompose(); clearDetail(); clearList(); clearMagic(); });
 
       async function check(response) {
         if (typeof response?.credential !== 'string' || !response.credential) return;
@@ -858,6 +903,7 @@
         detailSession = sessionToken;
         gate.hidden = true;
         toolbar.hidden = false;
+        get('magic-open').hidden = false;
         try {
           const config = await post({ action: 'compose_status', sessionToken });
           if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
@@ -872,6 +918,7 @@
           detail.hidden = false;
           void loadDetail();
         } else if (attempt === active) {
+          selectChip('all');
           list.hidden = false;
           void loadList(0, '');
         }
@@ -951,7 +998,54 @@
         if (document.visibilityState !== 'hidden') void maybeCheckForNewVersion();
       });
 
-      addEventListener('load', () => {
+      async function enterWithMagic() {
+        const attempt = ++active;
+        display('マジックリンクでログインを確認中…');
+        try {
+          const result = await post({ action: 'exchange_magic', token: magicToken });
+          if (attempt !== active || result?.ok !== true ||
+              typeof result.sessionToken !== 'string' || !result.sessionToken) return false;
+          saveSession(result.sessionToken, result.expiresAt);
+          try { history.replaceState(null, '', location.pathname + (location.search || '')); } catch {}
+          display('ログイン確認に成功しました。', 'success');
+          await enterSession(attempt, result.sessionToken);
+          return true;
+        } catch { return false; }
+      }
+
+      const magicPanel = get('magic');
+      const magicUrl = get('magic-url');
+      const magicStatus = get('magic-status');
+      get('magic-open').addEventListener('click', () => { magicPanel.hidden = false; });
+      get('magic-close').addEventListener('click', () => { magicPanel.hidden = true; });
+      get('magic-issue').addEventListener('click', async () => {
+        if (!detailSession) return;
+        magicStatus.textContent = '発行中…';
+        try {
+          const result = await post({ action: 'issue_magic_link', sessionToken: detailSession });
+          if (result?.ok === true && typeof result.token === 'string') {
+            magicUrl.value = location.origin + location.pathname + '#magic=' + result.token;
+            magicStatus.textContent = '発行しました。有効期限は ' + formatDate(result.expiresAt) + ' までです。';
+          } else {
+            magicStatus.textContent = '発行できませんでした。';
+          }
+        } catch { magicStatus.textContent = '発行できませんでした。'; }
+      });
+      function clearMagic() {
+        magicPanel.hidden = true;
+        get('magic-open').hidden = true;
+        magicUrl.value = '';
+        magicStatus.textContent = '';
+      }
+
+      addEventListener('load', async () => {
+        if (magicToken) {
+          const entered = await enterWithMagic();
+          if (entered) {
+            void maybeCheckForNewVersion();
+            return;
+          }
+        }
         const gis = window.google?.accounts?.id;
         if (!gis) {
           display('Googleのログインボタンを読み込めませんでした。', 'error');
@@ -959,7 +1053,8 @@
         }
         gis.initialize({ client_id: clientId, callback: check, auto_select: false });
         gis.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', locale: 'ja' });
-        void restoreSession();
+        await restoreSession();
+        if (magicToken) display('マジックリンクが無効か、期限が切れています。', 'error');
         void maybeCheckForNewVersion();
       });
     })();

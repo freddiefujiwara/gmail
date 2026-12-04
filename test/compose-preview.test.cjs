@@ -630,6 +630,26 @@ for (const page of PAGES) {
   });
 }
 
+test('both pages wire the reader-format favicon set with absolute paths', () => {
+  const prod = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const staging = fs.readFileSync(path.join(__dirname, '..', 'staging/index.html'), 'utf8');
+  for (const [html, base] of [[prod, '/gmail/'], [staging, '/gmail/staging/']]) {
+    assert.ok(html.includes(`<link rel="icon" type="image/svg+xml" href="${base}favicon.svg">`));
+    assert.ok(html.includes(`<link rel="manifest" href="${base}manifest.webmanifest">`));
+    assert.ok(html.includes(`<link rel="apple-touch-icon" href="${base}icon-180.png">`));
+  }
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.name, 'Gmail');
+  const pngSize = name => {
+    const b = fs.readFileSync(path.join(__dirname, '..', name));
+    return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  };
+  assert.deepEqual(pngSize('icon-180.png'), [180, 180]);
+  assert.deepEqual(pngSize('icon-192.png'), [192, 192]);
+  assert.deepEqual(pngSize('icon-512.png'), [512, 512]);
+  assert.deepEqual(pngSize('icon-maskable-512.png'), [512, 512]);
+});
+
 test('404.html bounces deep links back to the app root in query form', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', '404.html'), 'utf8');
   assert.ok(html.includes("'/gmail/staging/'"));

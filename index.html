@@ -168,6 +168,9 @@
         <form id="draft-form">
           <fieldset id="draft-fields">
             <label>宛先 <input id="draft-to" type="email" required maxlength="254" inputmode="email"></label>
+            <label>差出人 <input id="draft-from" type="email" maxlength="254" inputmode="email" list="sender-list"></label>
+            <datalist id="sender-list"></datalist>
+            <label>CC <input id="draft-cc" type="email" maxlength="254" inputmode="email"></label>
             <label>件名 <input id="draft-subject" required maxlength="160"></label>
             <label>本文 <textarea id="draft-message" required maxlength="4000"></textarea></label>
             <button type="submit" class="theme-toggle">送信前に確認</button>
@@ -177,6 +180,8 @@
           <h3 class="section-title">入力内容を確認</h3>
           <dl>
             <dt>宛先</dt><dd id="review-to"></dd>
+            <dt>差出人</dt><dd id="review-from"></dd>
+            <dt>CC</dt><dd id="review-cc"></dd>
             <dt>件名</dt><dd id="review-subject"></dd>
             <dt>本文</dt><dd id="review-message"></dd>
           </dl>
@@ -201,6 +206,8 @@
           <form id="reply-form">
             <fieldset id="reply-fields">
               <label>返信 <textarea id="reply-message" required maxlength="4000"></textarea></label>
+              <label>差出人 <input id="reply-from" type="email" maxlength="254" inputmode="email" list="sender-list"></label>
+              <label>CC <input id="reply-cc" type="email" maxlength="254" inputmode="email"></label>
               <button type="submit" class="theme-toggle">返信前に確認</button>
             </fieldset>
           </form>
@@ -208,6 +215,8 @@
             <h3 class="section-title">返信内容を確認</h3>
             <dl>
               <dt>宛先</dt><dd id="reply-review-to"></dd>
+              <dt>差出人</dt><dd id="reply-review-from"></dd>
+              <dt>CC</dt><dd id="reply-review-cc"></dd>
               <dt>件名</dt><dd id="reply-review-subject"></dd>
               <dt>本文</dt><dd id="reply-review-message"></dd>
             </dl>
@@ -302,6 +311,9 @@
       let composeSession;
       let composeMode;
       let prepared;
+      let accountEmail = '';
+      let zeSenders = [];
+      let composeFromTouched = false;
 
       function setComposeMode(mode) {
         composeMode = mode;
@@ -311,6 +323,37 @@
           : '架空の宛先・件名・本文でお試しください。この画面からメールは送られません。';
         get('send-review-warning').hidden = !isSend;
         confirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
+      }
+
+      function fillSenderOptions() {
+        const list = get('sender-list');
+        list.replaceChildren();
+        for (const address of [...zeSenders, accountEmail]) {
+          if (!address) continue;
+          const option = document.createElement('option');
+          option.value = address;
+          list.appendChild(option);
+        }
+      }
+      function applyComposeDefaults() {
+        const from = get('draft-from');
+        if (!from.value) from.value = zeSenders[0] || accountEmail || '';
+        const cc = get('draft-cc');
+        if (!cc.value) cc.value = accountEmail || '';
+      }
+      // A ze-route send is only accepted synchronously; the outcome is
+      // recorded by the home server's report, so poll for it briefly.
+      async function pollSendStatus(attempt, sessionToken, showStatus, isCurrent) {
+        for (let i = 0; i < 8; i++) {
+          if (i > 0) await new Promise(resolve => setTimeout(resolve, 2000));
+          let data;
+          try { data = await post({ action: 'send_status', sessionToken, attempt }); } catch { continue; }
+          if (!isCurrent()) return;
+          if (data?.ok === true && data.status === 'sent') { showStatus('送信しました。'); return; }
+          if (data?.ok === true && data.status === 'failed') { showStatus('送信に失敗しました。', true); return; }
+          if (data?.ok === true && data.status === 'unknown') break;
+        }
+        if (isCurrent()) showStatus('送信結果を確認できませんでした。再送はしないでください。', true);
       }
 
       function holdAfterUnconfirmedDelivery() {
@@ -327,11 +370,12 @@
         prepared = undefined;
         review.hidden = true;
         form.hidden = false;
-        for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = '';
+        for (const name of ['to', 'from', 'cc', 'subject', 'message']) get('review-' + name).textContent = '';
       }
       function clearCompose() {
         composeSession = undefined;
         setComposeMode(undefined);
+        composeFromTouched = false;
         compose.hidden = true;
         fields.disabled = false;
         confirmButton.disabled = backButton.disabled = false;
@@ -346,7 +390,8 @@
         const current = composeSession;
         const mode = composeMode;
         const draft = { to: get('draft-to').value.trim(), subject: get('draft-subject').value.trim(),
-          message: get('draft-message').value };
+          message: get('draft-message').value,
+          from: get('draft-from').value.trim(), cc: get('draft-cc').value.trim() };
         fields.disabled = true;
         showComposeStatus('入力内容を確認中…');
         try {
@@ -357,7 +402,7 @@
             return;
           }
           prepared = { draft, confirmation: result.confirmation, mode };
-          for (const name of ['to', 'subject', 'message']) get('review-' + name).textContent = draft[name];
+          for (const name of ['to', 'from', 'cc', 'subject', 'message']) get('review-' + name).textContent = draft[name];
           form.hidden = true;
           review.hidden = false;
           showComposeStatus('');
@@ -367,6 +412,13 @@
         } finally {
           if (current === composeSession) fields.disabled = false;
         }
+      });
+      get('draft-from').addEventListener('input', () => { composeFromTouched = true; });
+      get('draft-to').addEventListener('change', () => {
+        if (composeFromTouched) return;
+        const domain = get('draft-to').value.trim().toLowerCase().split('@')[1] || '';
+        const hit = zeSenders.find(address => domain.split('.').includes(address.split('@')[0]));
+        if (hit) get('draft-from').value = hit;
       });
       backButton.addEventListener('click', () => {
         clearReview();
@@ -387,8 +439,14 @@
           if (mode === 'send') {
             if (result?.ok === true && result.mode === 'send' && result.sent === true) {
               form.reset();
+              applyComposeDefaults();
               showComposeStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : 'テストメールを送信しました。');
-            } else if (['confirmation_required', 'invalid_draft', 'busy'].includes(result?.error)) {
+            } else if (result?.ok === true && result.mode === 'send' && result.sent === 'pending' && typeof result.attempt === 'string') {
+              form.reset();
+              applyComposeDefaults();
+              showComposeStatus('送信を受け付けました。結果を確認しています…');
+              void pollSendStatus(result.attempt, current, showComposeStatus, () => current === composeSession);
+            } else if (['confirmation_required', 'invalid_draft', 'busy', 'delivery_failed'].includes(result?.error)) {
               showComposeStatus('今回は送信していません。入力内容をもう一度確認してください。', true);
             } else {
               holdAfterUnconfirmedDelivery();
@@ -491,7 +549,7 @@
         preparedReply = undefined;
         replyReview.hidden = true;
         replyForm.hidden = false;
-        for (const name of ['to', 'subject', 'message']) get('reply-review-' + name).textContent = '';
+        for (const name of ['to', 'from', 'cc', 'subject', 'message']) get('reply-review-' + name).textContent = '';
       }
       function clearDetail() {
         detailSession = undefined;
@@ -539,6 +597,11 @@
             const isSend = composeMode === 'send';
             get('reply-review-warning').hidden = !isSend;
             replyConfirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
+            const toText = (message.to || '').toLowerCase();
+            const alias = zeSenders.find(address => toText.includes(address)) ||
+              (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
+            get('reply-from').value = alias || accountEmail || '';
+            get('reply-cc').value = accountEmail || '';
           }
         } catch {
           if (current === detailSession) showDetailStatus('通信に失敗しました。', true);
@@ -552,17 +615,21 @@
         const mode = composeMode;
         if (!mode) return;
         const message = get('reply-message').value;
+        const from = get('reply-from').value.trim();
+        const cc = get('reply-cc').value.trim();
         replyFields.disabled = true;
         showReplyStatus('返信内容を確認中…');
         try {
-          const result = await post({ action: 'prepare_reply', sessionToken: current, messageId: detailId, message });
+          const result = await post({ action: 'prepare_reply', sessionToken: current, messageId: detailId, message, from, cc });
           if (current !== detailSession) return;
           if (result?.ok !== true || result.mode !== mode || typeof result.confirmation !== 'string' || !result.preview) {
             showReplyStatus('確認できませんでした。本文またはログイン状態を確認してください。', true);
             return;
           }
-          preparedReply = { message, confirmation: result.confirmation, mode };
+          preparedReply = { message, from, cc, confirmation: result.confirmation, mode };
           get('reply-review-to').textContent = result.preview.to || '';
+          get('reply-review-from').textContent = result.preview.from || '';
+          get('reply-review-cc').textContent = result.preview.cc || '';
           get('reply-review-subject').textContent = result.preview.subject || '';
           get('reply-review-message').textContent = message;
           replyForm.hidden = true;
@@ -588,14 +655,19 @@
         showReplyStatus('確認中…');
         try {
           const result = await post({ action: 'confirm_reply', sessionToken: current,
-            messageId: detailId, message: preparedReply.message, confirmation: preparedReply.confirmation });
+            messageId: detailId, message: preparedReply.message, from: preparedReply.from, cc: preparedReply.cc,
+            confirmation: preparedReply.confirmation });
           if (current !== detailSession) return;
           clearReplyReview();
           if (mode === 'send') {
             if (result?.ok === true && result.mode === 'send' && result.sent === true) {
               replyForm.reset();
               showReplyStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : '返信を送信しました。');
-            } else if (['confirmation_required', 'invalid_draft', 'busy'].includes(result?.error)) {
+            } else if (result?.ok === true && result.mode === 'send' && result.sent === 'pending' && typeof result.attempt === 'string') {
+              replyForm.reset();
+              showReplyStatus('送信を受け付けました。結果を確認しています…');
+              void pollSendStatus(result.attempt, current, showReplyStatus, () => current === detailSession);
+            } else if (['confirmation_required', 'invalid_draft', 'busy', 'delivery_failed'].includes(result?.error)) {
               showReplyStatus('今回は送信していません。本文をもう一度確認してください。', true);
             } else {
               holdReplyAfterUnconfirmedDelivery();
@@ -962,6 +1034,10 @@
           if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
             composeSession = sessionToken;
             setComposeMode(config.mode);
+            accountEmail = typeof config.account === 'string' ? config.account : '';
+            zeSenders = Array.isArray(config.zeSenders) ? config.zeSenders.filter(a => typeof a === 'string') : [];
+            fillSenderOptions();
+            applyComposeDefaults();
             // Arriving from a Reader link (?m=) is for reading and
             // replying to that one mail; the new-mail form stays hidden.
             compose.hidden = Boolean(urlDetailId);

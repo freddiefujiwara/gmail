@@ -312,7 +312,6 @@
       let composeMode;
       let prepared;
       let accountEmail = '';
-      const defaultCc = 'ff@ze.gs';
       let zeSenders = [];
       let composeFromTouched = false;
 
@@ -340,7 +339,7 @@
         const from = get('draft-from');
         if (!from.value) from.value = zeSenders[0] || accountEmail || '';
         const cc = get('draft-cc');
-        if (!cc.value) cc.value = defaultCc;
+        if (!cc.value) cc.value = accountEmail || '';
       }
       // A ze-route send is only accepted synchronously; the outcome is
       // recorded by the home server's report, so poll for it briefly.
@@ -588,7 +587,7 @@
           get('detail-to').textContent = message.to || '';
           const date = new Date(message.date);
           get('detail-date').textContent = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ja-JP');
-          get('detail-body').textContent = message.body || '';
+          renderBody(get('detail-body'), message.body);
           detailContent.hidden = false;
           showDetailStatus(message.truncated ? '本文が長いため、途中で区切って表示しています。' : '');
           if (!composeMode) {
@@ -602,7 +601,7 @@
             const alias = zeSenders.find(address => toText.includes(address)) ||
               (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
             get('reply-from').value = alias || accountEmail || '';
-            get('reply-cc').value = defaultCc;
+            get('reply-cc').value = accountEmail || '';
           }
         } catch {
           if (current === detailSession) showDetailStatus('通信に失敗しました。', true);
@@ -730,6 +729,27 @@
           ? date.toLocaleTimeString('ja-JP', { hour: 'numeric', minute: '2-digit' })
           : date.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' });
       }
+      const URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
+      const URL_TRAILING = /[).,;:!?）」』】、。・]+$/;
+      function renderBody(el, text) {
+        el.replaceChildren();
+        const value = String(text || '');
+        let last = 0;
+        for (const match of value.matchAll(URL_PATTERN)) {
+          let url = match[0];
+          const trailing = URL_TRAILING.exec(url);
+          if (trailing) url = url.slice(0, url.length - trailing[0].length);
+          if (match.index > last) el.appendChild(document.createTextNode(value.slice(last, match.index)));
+          const link = document.createElement('a');
+          link.href = url;
+          link.textContent = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          el.appendChild(link);
+          last = match.index + url.length;
+        }
+        if (last < value.length) el.appendChild(document.createTextNode(value.slice(last)));
+      }
       function senderName(from) {
         const match = /^\s*"?([^"<]+?)"?\s*</.exec(from || '');
         const name = (match ? match[1] : String(from || '').replace(/[<>]/g, '')).trim();
@@ -856,7 +876,7 @@
           head.appendChild(headText);
           const body = document.createElement('div');
           body.className = 'msg-body';
-          body.textContent = message.body || '';
+          renderBody(body, message.body);
           block.appendChild(head);
           block.appendChild(body);
           if (Array.isArray(message.attachments) && message.attachments.length > 0) {

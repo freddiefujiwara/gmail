@@ -312,6 +312,7 @@
       let composeMode;
       let prepared;
       let accountEmail = '';
+      const defaultCc = 'ff@ze.gs';
       let zeSenders = [];
       let composeFromTouched = false;
 
@@ -339,7 +340,7 @@
         const from = get('draft-from');
         if (!from.value) from.value = zeSenders[0] || accountEmail || '';
         const cc = get('draft-cc');
-        if (!cc.value) cc.value = accountEmail || '';
+        if (!cc.value) cc.value = defaultCc;
       }
       // A ze-route send is only accepted synchronously; the outcome is
       // recorded by the home server's report, so poll for it briefly.
@@ -601,7 +602,7 @@
             const alias = zeSenders.find(address => toText.includes(address)) ||
               (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
             get('reply-from').value = alias || accountEmail || '';
-            get('reply-cc').value = accountEmail || '';
+            get('reply-cc').value = defaultCc;
           }
         } catch {
           if (current === detailSession) showDetailStatus('通信に失敗しました。', true);

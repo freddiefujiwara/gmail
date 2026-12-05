@@ -129,6 +129,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
       assert.equal(opts.credentials, 'omit');
       const body = JSON.parse(opts.body);
       seen.push(body);
+      if (options.requestFailure && body.action === 'search_threads') return options.requestFailure();
       if (responses[body.action] instanceof Error) throw responses[body.action];
       return { ok: true, json: async () => responses[body.action] };
     },
@@ -316,6 +317,27 @@ for (const page of PAGES) {
     assert.equal(app.get('list-results').children.length, 1);
     assert.equal(app.seen.filter(x => x.action === 'search_threads').length, 1);
   });
+
+  for (const [code, requestFailure] of [
+    ['LIST-TIMEOUT', () => { throw Object.assign(new Error('private detail'), { name: 'TimeoutError' }); }],
+    ['LIST-NETWORK', () => { throw new Error('private detail'); }],
+    ['LIST-HTTP', () => ({ ok: false, status: 503 })],
+    ['LIST-JSON', () => ({ ok: true, json: async () => { throw new SyntaxError('private response'); } })],
+    ['LIST-RENDER', () => ({ ok: true, json: async () => ({ ok: true, threads: [null] }) })],
+  ]) {
+    test(`[${page.label}] distinguishes ${code} without revealing exceptions or creating more requests`, async () => {
+      const seed = { [page.sessionKey]: JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2999-01-01T00:00:00.000Z' }) };
+      const app = harness(page, 'send', '', { seed, requestFailure });
+      await tick();
+      assert.equal(app.get('gate').hidden, true);
+      assert.equal(app.get('compose').hidden, false);
+      const message = app.get('list-status').textContent;
+      assert.ok(message.includes(code), message);
+      assert.doesNotMatch(message, /private|stored-token/);
+      assert.equal(app.seen.filter(x => x.action === 'search_threads').length, 1);
+      assert.equal(app.seen.some(x => x.action === 'confirm_compose'), false);
+    });
+  }
 
   test(`[${page.label}] displays mail while compose settings are still pending`, async () => {
     let finishCompose;

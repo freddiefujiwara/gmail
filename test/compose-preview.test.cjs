@@ -51,7 +51,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
       addEventListener(name, handler) { this.events[name] = handler; },
       appendChild(child) { this.children.push(child); return child; },
       replaceChildren(...nodes) { this.children = nodes; },
-      focus() {}, reset() { for (const i of ['to', 'subject', 'message']) get('draft-' + i).value = ''; },
+      focus() {}, select() { this.selected = true; }, reset() { for (const i of ['to', 'subject', 'message']) get('draft-' + i).value = ''; },
     });
     return elements.get(id);
   };
@@ -115,7 +115,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     localStorage: storage,
     location: loc,
     history: historyStub,
-    document: { getElementById: get, createElement, createTextNode: text => ({ nodeType: 3, textContent: String(text), children: [] }), documentElement: { dataset: {} } },
+    navigator: { clipboard: options.clipboard },
+    document: { execCommand: options.execCommand, getElementById: get, createElement, createTextNode: text => ({ nodeType: 3, textContent: String(text), children: [] }), documentElement: { dataset: {} } },
     window: { google: { accounts: { id: { initialize(o) { login = o.callback; }, renderButton() {} } } } },
     AbortSignal,
     addEventListener(event, fn) { eventHandlers[event] = fn; },
@@ -575,6 +576,22 @@ for (const page of PAGES) {
     assert.equal(app.get('share-url').value,
       'https://freddiefujiwara.com/gmail/#share=' + 'ab'.repeat(32));
     assert.match(app.get('share-status').textContent, /発行しました/);
+  });
+
+  test(`[${page.label}] copying a share URL never generates another link`, async () => {
+    const writes = [];
+    const app = harness(page, 'preview', '', { clipboard: { writeText: async value => writes.push(value) } });
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    await app.click('share-open');
+    await app.click('share-issue');
+    await app.click('share-copy');
+    assert.deepEqual(writes, [app.get('share-url').value]);
+    assert.equal(app.seen.filter(x => x.action === 'issue_share_link').length, 1);
+    assert.match(app.get('share-status').textContent, /コピーしました/);
+    await app.click('share-close');
+    assert.equal(app.get('share-issued').hidden, true);
+    assert.equal(app.get('share-url').value, '');
   });
 
   test(`[${page.label}] a mail path opens the detail, and the legacy query form still works`, async () => {

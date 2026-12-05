@@ -578,6 +578,35 @@ for (const page of PAGES) {
     assert.match(app.get('share-status').textContent, /発行しました/);
   });
 
+  test(`[${page.label}] the share panel stays open until link issuance settles`, async () => {
+    let resolveIssue;
+    const issueResult = new Promise(resolve => { resolveIssue = resolve; });
+    const app = harness(page, 'preview', '', { responses: { issue_share_link: issueResult } });
+    await app.login({ credential: 'fictional-google-id' });
+    await app.click('share-open');
+    const issuing = app.click('share-issue');
+    const close = app.get('share-close');
+    assert.equal(close.disabled, true);
+    await app.click('share-close');
+    assert.equal(app.get('share').hidden, false);
+    resolveIssue({ ok: true, token: 'ef'.repeat(32), expiresAt: '2027-01-03T00:00:00.000Z' });
+    await issuing;
+    assert.equal(close.disabled, false);
+    assert.match(app.get('share-url').value, /#share=ef/);
+    await app.click('share-close');
+    assert.equal(app.get('share').hidden, true);
+  });
+
+  test(`[${page.label}] a failed share issue lets the user close or retry`, async () => {
+    const app = harness(page, 'preview', '', { responses: { issue_share_link: new Error('offline') } });
+    await app.login({ credential: 'fictional-google-id' });
+    await app.click('share-open');
+    await app.click('share-issue');
+    assert.equal(app.get('share-close').disabled, false);
+    assert.equal(app.get('share-issue').disabled, false);
+    assert.match(app.get('share-status').textContent, /発行できませんでした/);
+  });
+
   test(`[${page.label}] copying a share URL never generates another link`, async () => {
     const writes = [];
     const app = harness(page, 'preview', '', { clipboard: { writeText: async value => writes.push(value) } });

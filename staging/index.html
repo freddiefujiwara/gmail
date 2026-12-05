@@ -158,10 +158,13 @@
       <section id="share" class="table-wrap" hidden>
       <h2 class="section-title">共有リンク</h2>
       <p class="meta">このリンクを開くと、Googleでログインしなくてもこの画面に入れます。有効期限は発行から1か月です。再発行すると、前のリンクは使えなくなります。</p>
-      <label>リンク <input id="share-url" readonly></label>
+      <div id="share-issued" class="header-buttons" hidden>
+        <label>共有URL <input id="share-url" type="text" readonly></label>
+        <button id="share-copy" class="theme-toggle" type="button">URLをコピー</button>
+      </div>
       <p id="share-status" class="meta" role="status" aria-live="polite"></p>
       <div class="header-buttons">
-        <button id="share-issue" class="theme-toggle" type="button">リンクを発行する</button>
+        <button id="share-issue" class="theme-toggle" type="button">1か月間有効なURLを発行</button>
         <button id="share-close" class="theme-toggle" type="button">閉じる</button>
       </div>
     </section>
@@ -1217,25 +1220,57 @@
       const shareUrl = get('share-url');
       const shareStatus = get('share-status');
       get('share-open').addEventListener('click', () => { sharePanel.hidden = false; });
-      get('share-close').addEventListener('click', () => { sharePanel.hidden = true; });
+      function resetShareCard() {
+        sharePanel.hidden = true;
+        shareUrl.value = '';
+        get('share-issued').hidden = true;
+        get('share-issue').textContent = '1か月間有効なURLを発行';
+        shareStatus.textContent = '';
+      }
+      get('share-close').addEventListener('click', resetShareCard);
+      get('share-copy').addEventListener('click', async () => {
+        const url = shareUrl.value;
+        if (!detailSession || !url || sharePanel.hidden) return;
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(url);
+          copied = true;
+        } catch {
+          shareUrl.focus();
+          shareUrl.select();
+          try { copied = document.execCommand('copy') === true; } catch { /* manual copy */ }
+        }
+        if (shareUrl.value === url && !sharePanel.hidden) {
+          shareStatus.textContent = copied ? 'コピーしました' : 'コピーできませんでした。URLを長押ししてコピーしてください。';
+        }
+      });
       get('share-issue').addEventListener('click', async () => {
-        if (!detailSession) return;
+        if (!detailSession || get('share-issue').disabled) return;
+        const session = detailSession;
+        get('share-issue').disabled = true;
+        get('share-copy').disabled = true;
         shareStatus.textContent = '発行中…';
         try {
-          const result = await post({ action: 'issue_share_link', sessionToken: detailSession });
+          const result = await post({ action: 'issue_share_link', sessionToken: session });
+          if (detailSession !== session || sharePanel.hidden) return;
           if (result?.ok === true && typeof result.token === 'string') {
             shareUrl.value = location.origin + appBase + '#share=' + result.token;
+            get('share-issued').hidden = false;
+            get('share-issue').textContent = '新しいURLを発行し直す';
             shareStatus.textContent = '発行しました。有効期限は ' + formatDate(result.expiresAt) + ' までです。';
           } else {
             shareStatus.textContent = '発行できませんでした。';
           }
-        } catch { shareStatus.textContent = '発行できませんでした。'; }
+        } catch {
+          if (detailSession === session && !sharePanel.hidden) shareStatus.textContent = '発行できませんでした。';
+        } finally {
+          get('share-issue').disabled = false;
+          get('share-copy').disabled = false;
+        }
       });
       function clearShare() {
-        sharePanel.hidden = true;
+        resetShareCard();
         get('share-open').hidden = true;
-        shareUrl.value = '';
-        shareStatus.textContent = '';
       }
 
       addEventListener('load', async () => {

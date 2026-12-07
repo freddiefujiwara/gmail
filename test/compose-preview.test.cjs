@@ -51,7 +51,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
       addEventListener(name, handler) { this.events[name] = handler; },
       appendChild(child) { this.children.push(child); return child; },
       replaceChildren(...nodes) { this.children = nodes; },
-      focus() {}, select() { this.selected = true; }, reset() { for (const i of ['to', 'subject', 'message']) get('draft-' + i).value = ''; },
+      focus() {}, scrollIntoView() {}, select() { this.selected = true; }, reset() { for (const i of ['to', 'subject', 'message']) get('draft-' + i).value = ''; },
     });
     return elements.get(id);
   };
@@ -163,7 +163,11 @@ for (const page of PAGES) {
   test(`[${page.label}] review shows plain text, and only explicit second action confirms the same immutable draft`, async () => {
     const app = harness(page);
     await app.login({ credential: 'fictional-google-id' });
+    assert.equal(app.get('compose').hidden, true);
+    await app.click('fab-compose');
     assert.equal(app.get('compose').hidden, false);
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('toolbar').hidden, true);
     app.get('draft-to').value = 'fixture@example.test';
     app.get('draft-subject').value = 'Test';
     app.get('draft-message').value = '<tag> fictional sample';
@@ -177,6 +181,26 @@ for (const page of PAGES) {
     assert.equal(app.seen.at(-1).confirmation, 'proof-fixture');
     assert.match(app.get('compose-status').textContent, /実際のメールは送信していません/);
     assert.equal(app.get('draft-message').value, '');
+  });
+
+  test(`[${page.label}] compose button opens a dedicated compose view and back returns to the list`, async () => {
+    const app = harness(page, false);
+    await app.login({ credential: 'fictional-google-id' });
+    assert.equal(app.get('compose').hidden, true);
+    await app.click('fab-compose');
+    await tick();
+    assert.equal(app.get('compose').hidden, true);
+    assert.match(app.get('list-status').textContent, /作成画面を開けませんでした/);
+    app.responses.compose_status = { ok: true, mode: 'preview' };
+    await app.click('fab-compose');
+    await tick();
+    assert.equal(app.get('compose').hidden, false);
+    assert.equal(app.get('list').hidden, true);
+    assert.equal(app.get('toolbar').hidden, true);
+    await app.click('compose-back');
+    assert.equal(app.get('compose').hidden, true);
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('toolbar').hidden, false);
   });
 
   test(`[${page.label}] going back or leaving the page clears the confirmation`, async () => {
@@ -297,7 +321,7 @@ for (const page of PAGES) {
     const app = harness(page, 'preview', '', { seed });
     await tick();
     assert.equal(app.get('gate').hidden, true);
-    assert.equal(app.get('compose').hidden, false);
+    assert.equal(app.get('compose').hidden, true);
     assert.ok(!app.seen.some(x => x.action === 'exchange_session'));
     const validate = app.seen.find(x => x.action === 'validate_session');
     assert.equal(validate.sessionToken, 'stored-token');
@@ -331,7 +355,7 @@ for (const page of PAGES) {
       const app = harness(page, 'send', '', { seed, requestFailure });
       await tick();
       assert.equal(app.get('gate').hidden, true);
-      assert.equal(app.get('compose').hidden, false);
+      assert.equal(app.get('compose').hidden, true);
       const message = app.get('list-status').textContent;
       assert.ok(message.includes(code), message);
       assert.doesNotMatch(message, /private|stored-token/);

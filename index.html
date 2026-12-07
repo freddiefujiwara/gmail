@@ -375,6 +375,16 @@
         if (!from.value) from.value = zeSenders[0] || accountEmail || '';
         syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
       }
+      function configureCompose(config, sessionToken) {
+        if (config?.ok !== true || !['preview', 'send'].includes(config.mode)) return false;
+        composeSession = sessionToken;
+        setComposeMode(config.mode);
+        accountEmail = typeof config.account === 'string' ? config.account : '';
+        zeSenders = Array.isArray(config.zeSenders) ? config.zeSenders.filter(a => typeof a === 'string') : [];
+        fillSenderOptions();
+        applyComposeDefaults();
+        return true;
+      }
       // A ze-route send is only accepted synchronously; the outcome is
       // recorded by the home server's report, so poll for it briefly.
       async function pollSendStatus(attempt, sessionToken, showStatus, isCurrent) {
@@ -841,7 +851,8 @@
         threadView.hidden = true;
         detail.hidden = true;
         list.hidden = false;
-        if (composeSession) compose.hidden = false;
+        toolbar.hidden = false;
+        compose.hidden = true;
         // Back on the list with nothing selected (for example after
         // arriving from a mail link), すべて becomes the selection.
         if (!selectedChip && refresh) {
@@ -1070,10 +1081,31 @@
       get('thread-back').addEventListener('click', showList);
       get('detail-back').addEventListener('click', showList);
       get('compose-back').addEventListener('click', showList);
-      get('fab-compose').addEventListener('click', () => {
-        if (composeSession) compose.hidden = false;
+      async function openCompose() {
+        if (!composeSession) {
+          const current = detailSession;
+          if (!current) return;
+          try {
+            const config = await post({ action: 'compose_status', sessionToken: current });
+            if (current !== detailSession) return;
+            if (!configureCompose(config, current)) throw new Error('compose unavailable');
+          } catch {
+            if (current === detailSession) {
+              showListStatus('作成画面を開けませんでした。もう一度お試しください。', true);
+            }
+            return;
+          }
+        }
+        threadGeneration++;
+        threadView.hidden = true;
+        detail.hidden = true;
+        list.hidden = true;
+        toolbar.hidden = true;
+        compose.hidden = false;
+        compose.scrollIntoView();
         get('draft-to').focus();
-      });
+      }
+      get('fab-compose').addEventListener('click', () => { void openCompose(); });
 
       function clearList() {
         listGeneration++;
@@ -1158,17 +1190,9 @@
         }
         try {
           const config = await post({ action: 'compose_status', sessionToken });
-          if (attempt === active && config?.ok === true && ['preview', 'send'].includes(config.mode)) {
-            composeSession = sessionToken;
-            setComposeMode(config.mode);
-            accountEmail = typeof config.account === 'string' ? config.account : '';
-            zeSenders = Array.isArray(config.zeSenders) ? config.zeSenders.filter(a => typeof a === 'string') : [];
-            fillSenderOptions();
-            applyComposeDefaults();
-            // Arriving from a Reader link (?m=) is for reading and
-            // replying to that one mail; the new-mail form stays hidden.
-            compose.hidden = startsOnList ? list.hidden : Boolean(urlDetailId);
-          }
+          // The compose form is a dedicated view opened from the
+          // list's 作成 button; it stays hidden until then.
+          if (attempt === active) configureCompose(config, sessionToken);
         } catch { /* The login status is independent of the compose preview. */ }
         if (attempt === active && urlDetailId) {
           detail.hidden = false;

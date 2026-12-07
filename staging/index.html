@@ -748,6 +748,9 @@
       let listPage = 0;
       let listQuery = '';
       let listHasMore = false;
+      let listFreshAt = 0;
+      const LIST_RETURN_REFRESH_MIN_MS = 5000;
+      const LIST_STALE_CACHE_MS = 60000;
 
       function showListStatus(text, failed = false) {
         listStatus.textContent = text;
@@ -813,7 +816,19 @@
         return avatar;
       }
 
-      function showList(updateUrl) {
+      // Returning to the list (from a thread, another tab, or another
+      // app) should show current progress, not the 10-minute chip
+      // cache. A short throttle keeps focus/visibility bursts and
+      // quick back-and-forth navigation from refetching repeatedly.
+      function refreshListOnReturn() {
+        if (!detailSession || list.hidden || document.visibilityState === 'hidden') return;
+        const now = Date.now();
+        if (now - listFreshAt < LIST_RETURN_REFRESH_MIN_MS) return;
+        listFreshAt = now;
+        void loadList(listPage, listQuery, undefined, true);
+      }
+
+      function showList(updateUrl, refresh = true) {
         threadGeneration++;
         threadView.hidden = true;
         detail.hidden = true;
@@ -821,10 +836,13 @@
         if (composeSession) compose.hidden = false;
         // Back on the list with nothing selected (for example after
         // arriving from a mail link), すべて becomes the selection.
-        if (!selectedChip) {
+        if (!selectedChip && refresh) {
           selectChip('all');
           get('search-query').value = '';
-          void loadList(0, '');
+          listFreshAt = Date.now();
+          void loadList(0, '', undefined, true);
+        } else if (refresh) {
+          refreshListOnReturn();
         }
         if (updateUrl !== false) setRoute(listRoute(listQuery));
       }
@@ -877,6 +895,7 @@
         const generation = ++listGeneration;
         listPage = page;
         listQuery = query;
+        if (fresh) listFreshAt = Date.now();
         showListStatus('検索中…');
         let rendering = false;
         try {
@@ -894,6 +913,11 @@
           renderThreads(result.threads);
           updatePager();
           showListStatus(result.threads.length === 0 ? '該当するメールがありません。' : '');
+          const cachedAt = Date.parse(result.cachedAt || '');
+          if (!fresh && result.cached === true && Number.isFinite(cachedAt) &&
+              Date.now() - cachedAt > LIST_STALE_CACHE_MS) {
+            void loadList(page, query, undefined, true);
+          }
         } catch (error) {
           if (generation !== listGeneration || current !== detailSession) return;
           const code = rendering ? 'RENDER' : error instanceof RequestFailure ? error.code : 'NETWORK';
@@ -1052,6 +1076,7 @@
         threadMessages.replaceChildren();
         get('search-query').value = '';
         selectedChip = null;
+        listFreshAt = 0;
         for (const [id] of CHIPS) get(id).className = 'theme-toggle';
         showListStatus('');
         showThreadStatus('');
@@ -1067,8 +1092,8 @@
         const query = route.query ?? '';
         get('search-query').value = query;
         selectChipForQuery(query);
-        showList(false);
-        if (query !== listQuery) void loadList(0, query);
+        showList(false, query === listQuery);
+        if (query !== listQuery) void loadList(0, query, undefined, true);
       });
 
       function prefetchInitialList(sessionToken) {
@@ -1217,8 +1242,12 @@
         location.replace(buildReloadUrl());
       });
       addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'hidden') void maybeCheckForNewVersion();
+        if (document.visibilityState !== 'hidden') {
+          void maybeCheckForNewVersion();
+          refreshListOnReturn();
+        }
       });
+      addEventListener('focus', refreshListOnReturn);
 
       async function enterWithShare() {
         const attempt = ++active;

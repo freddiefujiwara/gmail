@@ -140,7 +140,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
   const submitReply = () => get('reply-form').events.submit({ preventDefault() {} });
   const submitSearch = () => get('search-form').events.submit({ preventDefault() {} });
   const click = id => get(id).events.click();
-  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, loc, historyUrls, popstate: eventHandlers.popstate, pagehide: eventHandlers.pagehide, visibilitychange: eventHandlers.visibilitychange };
+  return { get, seen, login, submit, submitReply, submitSearch, click, responses, store, loc, historyUrls, popstate: eventHandlers.popstate, pagehide: eventHandlers.pagehide, visibilitychange: eventHandlers.visibilitychange, focus: eventHandlers.focus };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -455,6 +455,55 @@ for (const page of PAGES) {
     await tick();
     assert.equal(searches().at(-1).fresh, true);
     assert.equal(searches().at(-1).query, 'is:unread');
+  });
+
+  test(`[${page.label}] returning to the list refreshes it fresh`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const searches = () => app.seen.filter(x => x.action === 'search_threads');
+    const before = searches().length;
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    await app.click('thread-back');
+    await tick();
+    assert.equal(searches().length, before + 1);
+    assert.equal(searches().at(-1).fresh, true);
+    assert.equal(searches().at(-1).query, '');
+  });
+
+  test(`[${page.label}] returning to the tab refreshes the list once`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const searches = () => app.seen.filter(x => x.action === 'search_threads');
+    const before = searches().length;
+    app.visibilitychange();
+    await tick();
+    assert.equal(searches().length, before + 1);
+    assert.equal(searches().at(-1).fresh, true);
+    app.focus();
+    await tick();
+    assert.equal(searches().length, before + 1);
+  });
+
+  test(`[${page.label}] a stale cached list is refreshed fresh after first paint`, async () => {
+    const cachedAt = new Date(Date.now() - 120000).toISOString();
+    const app = harness(page, 'preview', '', { responses: {
+      search_threads: { ok: true, page: 0, pageSize: 25, hasMore: false, cached: true, cachedAt, threads: [{
+        threadId: 'threadfixture1', subject: '架空の用件',
+        from: 'Sender Fixture <sender@example.test>', date: '2026-11-28T03:00:00.000Z',
+        snippet: '架空の本文です', messageCount: 1, isUnread: true, hasAttachment: false,
+      }] },
+    } });
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    await tick();
+    const searches = app.seen.filter(x => x.action === 'search_threads');
+    assert.equal(searches.length, 2);
+    assert.equal(searches[0].fresh, undefined);
+    assert.equal(searches[1].fresh, true);
   });
 
   test(`[${page.label}] URLs in a message body render as clickable links`, async () => {

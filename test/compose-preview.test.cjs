@@ -828,6 +828,14 @@ for (const page of PAGES) {
   });
 }
 
+test('both pages allow 20,000-character compose and reply bodies', () => {
+  for (const page of PAGES) {
+    const html = loadPage(page);
+    assert.ok(html.includes('<textarea id="draft-message" required maxlength="20000">'));
+    assert.ok(html.includes('<textarea id="reply-message" required maxlength="20000">'));
+  }
+});
+
 test('both pages wire the reader-format favicon set with absolute paths', () => {
   const prod = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const staging = fs.readFileSync(path.join(__dirname, '..', 'staging/index.html'), 'utf8');

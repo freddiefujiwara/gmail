@@ -179,7 +179,7 @@
             <datalist id="sender-list"></datalist>
             <label>CC <input id="draft-cc" type="email" maxlength="254" inputmode="email"></label>
             <label>件名 <input id="draft-subject" required maxlength="160"></label>
-            <label>本文 <textarea id="draft-message" required maxlength="4000"></textarea></label>
+            <label>本文 <textarea id="draft-message" required maxlength="20000"></textarea></label>
             <button type="submit" class="theme-toggle">送信前に確認</button>
           </fieldset>
         </form>
@@ -212,7 +212,7 @@
           </dl>
           <form id="reply-form">
             <fieldset id="reply-fields">
-              <label>返信 <textarea id="reply-message" required maxlength="4000"></textarea></label>
+              <label>返信 <textarea id="reply-message" required maxlength="20000"></textarea></label>
               <label>差出人 <input id="reply-from" type="email" maxlength="254" inputmode="email" list="sender-list"></label>
               <label>CC <input id="reply-cc" type="email" maxlength="254" inputmode="email"></label>
               <button type="submit" class="theme-toggle">返信前に確認</button>

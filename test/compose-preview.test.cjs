@@ -752,7 +752,7 @@ for (const page of PAGES) {
     assert.match(app.loc.replaced, /^\/gmail\/\?m=msgfixture1&v=\d+$/);
   });
 
-  test(`[${page.label}] compose defaults to the ze sender with the account in CC and polls the outcome`, async () => {
+  test(`[${page.label}] compose defaults to the ze sender with ff@ze.gs in CC and polls the outcome`, async () => {
     const app = harness(page, 'send', '', { responses: {
       compose_status: { ok: true, mode: 'send', account: 'owner@example.test', zeSenders: ['rakuten@ze.gs'] },
       confirm_compose: { ok: true, mode: 'send', sent: 'pending', attempt: 'attempt-fixture' },
@@ -760,16 +760,16 @@ for (const page of PAGES) {
     } });
     await app.login({ credential: 'fictional-google-id' });
     assert.equal(app.get('draft-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('draft-cc').value, 'owner@example.test');
+    assert.equal(app.get('draft-cc').value, 'ff@ze.gs');
     app.get('draft-to').value = 'desk@example.test';
     app.get('draft-subject').value = 'Test';
     app.get('draft-message').value = 'fixture';
     await app.submit();
     const prepare = app.seen.find(x => x.action === 'prepare_compose');
     assert.equal(prepare.from, 'rakuten@ze.gs');
-    assert.equal(prepare.cc, 'owner@example.test');
+    assert.equal(prepare.cc, 'ff@ze.gs');
     assert.equal(app.get('review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('review-cc').textContent, 'owner@example.test');
+    assert.equal(app.get('review-cc').textContent, 'ff@ze.gs');
     await app.click('draft-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_compose');
     assert.equal(confirm.from, 'rakuten@ze.gs');
@@ -787,20 +787,44 @@ for (const page of PAGES) {
         date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
       } },
       prepare_reply: { ok: true, mode: 'send', confirmation: 'reply-proof-fixture',
-        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'owner@example.test' } },
+        preview: { to: 'Sender Fixture <sender@example.test>', subject: 'Re: 架空の用件', message: 'fixture reply', from: 'rakuten@ze.gs', cc: 'ff@ze.gs' } },
     } });
     await app.login({ credential: 'fictional-google-id' });
     await tick();
     assert.equal(app.get('reply-from').value, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-cc').value, 'owner@example.test');
+    assert.equal(app.get('reply-cc').value, 'ff@ze.gs');
     app.get('reply-message').value = 'fixture reply';
     await app.submitReply();
     assert.equal(app.get('reply-review-from').textContent, 'rakuten@ze.gs');
-    assert.equal(app.get('reply-review-cc').textContent, 'owner@example.test');
+    assert.equal(app.get('reply-review-cc').textContent, 'ff@ze.gs');
     await app.click('reply-confirm');
     const confirm = app.seen.find(x => x.action === 'confirm_reply');
     assert.equal(confirm.from, 'rakuten@ze.gs');
-    assert.equal(confirm.cc, 'owner@example.test');
+    assert.equal(confirm.cc, 'ff@ze.gs');
+  });
+
+  test(`[${page.label}] Gmail-route compose and reply need no CC copy`, async () => {
+    const app = harness(page, 'send', '', { responses: {
+      compose_status: { ok: true, mode: 'send', account: 'owner@example.test', zeSenders: ['rakuten@ze.gs'] },
+    } });
+    await app.login({ credential: 'fictional-google-id' });
+    assert.equal(app.get('draft-cc').value, 'ff@ze.gs');
+    app.get('draft-from').value = 'owner@example.test';
+    app.get('draft-from').events.input();
+    assert.equal(app.get('draft-cc').value, '');
+    app.get('draft-cc').value = 'custom@example.test';
+    app.get('draft-cc').events.input();
+    app.get('draft-from').value = 'rakuten@ze.gs';
+    app.get('draft-from').events.input();
+    assert.equal(app.get('draft-cc').value, 'custom@example.test');
+
+    const reply = harness(page, 'send', '?m=msgfixture1', { responses: {
+      compose_status: { ok: true, mode: 'send', account: 'owner@example.test', zeSenders: ['rakuten@ze.gs'] },
+    } });
+    await reply.login({ credential: 'fictional-google-id' });
+    await tick();
+    assert.equal(reply.get('reply-from').value, 'owner@example.test');
+    assert.equal(reply.get('reply-cc').value, '');
   });
 }
 

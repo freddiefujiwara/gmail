@@ -357,6 +357,17 @@
       let accountEmail = '';
       let zeSenders = [];
       let composeFromTouched = false;
+      let composeCcTouched = false;
+      const defaultCc = 'ff@ze.gs';
+
+      // A ze-route send keeps a copy at ff@ze.gs. A Gmail-route send
+      // is already in Gmail's sent mail, so it needs no CC copy.
+      function ccDefaultFor(from) {
+        return String(from || '').trim().toLowerCase().endsWith('@ze.gs') ? defaultCc : '';
+      }
+      function syncCcDefault(fromId, ccId, touched) {
+        if (!touched) get(ccId).value = ccDefaultFor(get(fromId).value);
+      }
 
       function setComposeMode(mode) {
         composeMode = mode;
@@ -381,8 +392,7 @@
       function applyComposeDefaults() {
         const from = get('draft-from');
         if (!from.value) from.value = zeSenders[0] || accountEmail || '';
-        const cc = get('draft-cc');
-        if (!cc.value) cc.value = accountEmail || '';
+        syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
       }
       // A ze-route send is only accepted synchronously; the outcome is
       // recorded by the home server's report, so poll for it briefly.
@@ -419,6 +429,7 @@
         composeSession = undefined;
         setComposeMode(undefined);
         composeFromTouched = false;
+        composeCcTouched = false;
         compose.hidden = true;
         fields.disabled = false;
         confirmButton.disabled = backButton.disabled = false;
@@ -456,12 +467,19 @@
           if (current === composeSession) fields.disabled = false;
         }
       });
-      get('draft-from').addEventListener('input', () => { composeFromTouched = true; });
+      get('draft-from').addEventListener('input', () => {
+        composeFromTouched = true;
+        syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
+      });
+      get('draft-cc').addEventListener('input', () => { composeCcTouched = true; });
       get('draft-to').addEventListener('change', () => {
         if (composeFromTouched) return;
         const domain = get('draft-to').value.trim().toLowerCase().split('@')[1] || '';
         const hit = zeSenders.find(address => domain.split('.').includes(address.split('@')[0]));
-        if (hit) get('draft-from').value = hit;
+        if (hit) {
+          get('draft-from').value = hit;
+          syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
+        }
       });
       backButton.addEventListener('click', () => {
         clearReview();
@@ -482,10 +500,12 @@
           if (mode === 'send') {
             if (result?.ok === true && result.mode === 'send' && result.sent === true) {
               form.reset();
+              composeCcTouched = false;
               applyComposeDefaults();
               showComposeStatus(result.duplicate ? '送信済みです。二重送信は行っていません。' : 'テストメールを送信しました。');
             } else if (result?.ok === true && result.mode === 'send' && result.sent === 'pending' && typeof result.attempt === 'string') {
               form.reset();
+              composeCcTouched = false;
               applyComposeDefaults();
               showComposeStatus('送信を受け付けました。結果を確認しています…');
               void pollSendStatus(result.attempt, current, showComposeStatus, () => current === composeSession);
@@ -525,6 +545,7 @@
       replyReview.hidden = true;
       let detailSession;
       let preparedReply;
+      let replyCcTouched = false;
       // GitHub Pages serves 404.html for app paths such as
       // /gmail/m/<id>; 404.html bounces them back as ?/<path>.
       // Restore the real path before routing on it.
@@ -602,6 +623,7 @@
         replyConfirmButton.disabled = replyBackButton.disabled = false;
         for (const name of ['subject', 'from', 'to', 'date', 'body']) get('detail-' + name).textContent = '';
         replyForm.reset();
+        replyCcTouched = false;
         clearReplyReview();
         showDetailStatus('');
         showReplyStatus('');
@@ -644,13 +666,18 @@
             const alias = zeSenders.find(address => toText.includes(address)) ||
               (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
             get('reply-from').value = alias || accountEmail || '';
-            get('reply-cc').value = accountEmail || '';
+            replyCcTouched = false;
+            syncCcDefault('reply-from', 'reply-cc', replyCcTouched);
           }
         } catch {
           if (current === detailSession) showDetailStatus('通信に失敗しました。', true);
         }
       }
 
+      get('reply-from').addEventListener('input', () => {
+        syncCcDefault('reply-from', 'reply-cc', replyCcTouched);
+      });
+      get('reply-cc').addEventListener('input', () => { replyCcTouched = true; });
       replyForm.addEventListener('submit', async event => {
         event.preventDefault();
         if (!detailSession || !detailId || replyFields.disabled) return;
@@ -1018,6 +1045,7 @@
         replyFields.disabled = false;
         replyConfirmButton.disabled = replyBackButton.disabled = false;
         replyForm.reset();
+        replyCcTouched = false;
         clearReplyReview();
         showReplyStatus('');
         void loadDetail();

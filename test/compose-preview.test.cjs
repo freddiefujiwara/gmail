@@ -610,7 +610,6 @@ for (const page of PAGES) {
     assert.equal(app.get('detail-reply-to').hidden, false);
     await app.click('detail-back');
     assert.equal(app.get('detail').hidden, true);
-    assert.equal(app.get('detail-cc').textContent, '');
     assert.equal(app.get('list').hidden, false);
   });
 

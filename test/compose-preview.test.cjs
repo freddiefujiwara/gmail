@@ -75,6 +75,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     message_detail: { ok: true, message: {
       id: 'msgfixture1', threadId: 'threadfixture1', subject: '架空の用件',
       from: 'Sender Fixture <sender@example.test>', to: 'owner@example.test',
+      cc: 'cc@example.test', replyTo: 'reply@example.test',
       date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
     } },
     prepare_reply: { ok: true, mode, confirmation: 'reply-proof-fixture',
@@ -88,6 +89,7 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     thread_detail: { ok: true, thread: { id: 'threadfixture1', subject: '架空の用件', messages: [{
       id: 'msgfixture1', subject: '架空の用件',
       from: 'Sender Fixture <sender@example.test>', to: 'owner@example.test',
+      cc: 'cc@example.test', replyTo: 'reply@example.test',
       date: '2026-11-28T03:00:00.000Z', body: '架空の本文です', truncated: false, isUnread: true,
       attachments: [],
     }] } },
@@ -571,7 +573,7 @@ for (const page of PAGES) {
     const row = app.get('list-results').children[0];
     await row.events.click();
     await tick();
-    const threadBody = app.get('thread-messages').children[0].children[1];
+    const threadBody = app.get('thread-messages').children[0].children.find(node => node.className === 'msg-body');
     assert.equal(composedText(threadBody), body);
     assert.deepEqual(threadBody.children.filter(node => node.tagName === 'A').map(a => a.href),
       ['https://example.test/guide?p=1', 'https://example.test/x']);
@@ -590,7 +592,10 @@ for (const page of PAGES) {
     assert.equal(app.get('thread-subject').textContent, '架空の用件');
     const blocks = app.get('thread-messages').children;
     assert.equal(blocks.length, 1);
-    assert.equal(composedText(blocks[0].children[1]), '架空の本文です');
+    assert.equal(blocks[0].children.find(node => node.className === 'msg-meta').textContent,
+      '差出人: Sender Fixture <sender@example.test>\n宛先: owner@example.test\n' +
+      'CC: cc@example.test\n返信先: reply@example.test');
+    assert.equal(composedText(blocks[0].children.find(node => node.className === 'msg-body')), '架空の本文です');
     const replyButton = blocks[0].children.at(-1);
     await replyButton.events.click();
     await tick();
@@ -598,6 +603,11 @@ for (const page of PAGES) {
     assert.equal(app.get('detail').hidden, false);
     assert.equal(app.seen.find(x => x.action === 'message_detail').messageId, 'msgfixture1');
     assert.equal(app.get('detail-subject').textContent, '架空の用件');
+    assert.equal(app.get('detail-from').textContent, 'Sender Fixture <sender@example.test>');
+    assert.equal(app.get('detail-cc').textContent, 'cc@example.test');
+    assert.equal(app.get('detail-cc').hidden, false);
+    assert.equal(app.get('detail-reply-to').textContent, 'reply@example.test');
+    assert.equal(app.get('detail-reply-to').hidden, false);
     await app.click('detail-back');
     assert.equal(app.get('detail').hidden, true);
     assert.equal(app.get('list').hidden, false);

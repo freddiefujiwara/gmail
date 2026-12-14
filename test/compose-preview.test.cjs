@@ -641,6 +641,46 @@ for (const page of PAGES) {
     assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, '');
   });
 
+  // Regression (2026-12-14): the toolbar stays visible above a
+  // thread/detail, but tapping a chip there only fetched the list
+  // in the background and left the detail on screen, so the tap
+  // looked like it did nothing while GAS was slow.
+  test(`[${page.label}] regression: a chip tap on a thread/detail switches to the list at once`, async () => {
+    const app = harness(page);
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const row = app.get('list-results').children[0];
+    await row.events.click();
+    await tick();
+    assert.equal(app.get('thread').hidden, false);
+    assert.equal(app.get('list').hidden, true);
+    app.click('chip-unread');
+    // Before the list request resolves, the view has already moved
+    // and the searching status is visible.
+    assert.equal(app.get('thread').hidden, true);
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('list-status').textContent, '検索中…');
+    assert.match(app.get('chip-unread').className, /chip-selected/);
+    await tick();
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, 'is:unread');
+    // Same from the message detail (reply) view, via search submit.
+    const row2 = app.get('list-results').children[0];
+    await row2.events.click();
+    await tick();
+    const replyButton = app.get('thread-messages').children[0].children.at(-1);
+    await replyButton.events.click();
+    await tick();
+    assert.equal(app.get('detail').hidden, false);
+    assert.equal(app.get('list').hidden, true);
+    app.get('search-query').value = 'has:attachment';
+    app.submitSearch();
+    assert.equal(app.get('detail').hidden, true);
+    assert.equal(app.get('list').hidden, false);
+    assert.equal(app.get('list-status').textContent, '検索中…');
+    await tick();
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).query, 'has:attachment');
+  });
+
   test(`[${page.label}] a share link in the URL hash signs in without Google`, async () => {
     const token = 'cd'.repeat(32);
     const app = harness(page, 'preview', '', { hash: '#share=' + token });

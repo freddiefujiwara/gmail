@@ -875,13 +875,21 @@
         void loadList(listPage, listQuery, undefined, true);
       }
 
-      function showList(updateUrl, refresh = true) {
+      // Switch to the list view right away, without fetching. Chip
+      // and search taps use this so the tap is visible immediately
+      // even while the (slow) GAS list request is still running;
+      // loadList then shows 検索中… in the now-visible list.
+      function showListView() {
         threadGeneration++;
         threadView.hidden = true;
         detail.hidden = true;
         list.hidden = false;
         toolbar.hidden = false;
         compose.hidden = true;
+      }
+
+      function showList(updateUrl, refresh = true) {
+        showListView();
         // Back on the list with nothing selected (for example after
         // arriving from a mail link), すべて becomes the selection.
         if (!selectedChip && refresh) {
@@ -1099,6 +1107,7 @@
         const query = get('search-query').value.trim();
         selectChipForQuery(query);
         setRoute(listRoute(query));
+        showListView();
         void loadList(0, query, undefined, query === listQuery);
       });
       for (const [id, name, query] of CHIPS) {
@@ -1107,6 +1116,7 @@
           get('search-query').value = query;
           selectChip(name);
           setRoute(listRoute(query));
+          showListView();
           void loadList(0, query, undefined, fresh);
         });
       }

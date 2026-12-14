@@ -83,6 +83,8 @@
     .msg-head .avatar { width: 32px; height: 32px; font-size: 0.95rem; }
     .msg-from { font-weight: 700; }
     .msg-date { color: var(--muted); font-size: 0.75rem; }
+    .msg-meta { color: var(--muted); font-size: 0.8rem; margin: 4px 0 8px;
+      white-space: pre-wrap; overflow-wrap: anywhere; }
     .thread-message .msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
     .fab { position: fixed; right: 16px; bottom: 24px; z-index: 10;
       background: var(--primary); color: #ffffff; border: 0; border-radius: 16px;
@@ -226,6 +228,8 @@
             <dt>件名</dt><dd id="detail-subject"></dd>
             <dt>差出人</dt><dd id="detail-from"></dd>
             <dt>宛先</dt><dd id="detail-to"></dd>
+            <dt id="detail-cc-label" hidden>CC</dt><dd id="detail-cc" hidden></dd>
+            <dt id="detail-reply-to-label" hidden>返信先</dt><dd id="detail-reply-to" hidden></dd>
             <dt>日時</dt><dd id="detail-date"></dd>
             <dt>本文</dt><dd id="detail-body"></dd>
           </dl>
@@ -631,7 +635,8 @@
         detailContent.hidden = true;
         replyFields.disabled = false;
         replyConfirmButton.disabled = replyBackButton.disabled = false;
-        for (const name of ['subject', 'from', 'to', 'date', 'body']) get('detail-' + name).textContent = '';
+        for (const name of ['subject', 'from', 'to', 'cc', 'reply-to', 'date', 'body']) get('detail-' + name).textContent = '';
+        for (const name of ['cc', 'reply-to']) get('detail-' + name).hidden = get('detail-' + name + '-label').hidden = true;
         replyForm.reset();
         replyCcTouched = false;
         clearReplyReview();
@@ -660,6 +665,11 @@
           get('detail-subject').textContent = message.subject || '(件名なし)';
           get('detail-from').textContent = message.from || '';
           get('detail-to').textContent = message.to || '';
+          get('detail-cc').textContent = message.cc || '';
+          get('detail-cc').hidden = get('detail-cc-label').hidden = !message.cc;
+          const replyTo = message.replyTo && message.replyTo !== message.from ? message.replyTo : '';
+          get('detail-reply-to').textContent = replyTo;
+          get('detail-reply-to').hidden = get('detail-reply-to-label').hidden = !replyTo;
           const date = new Date(message.date);
           get('detail-date').textContent = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ja-JP');
           renderBody(get('detail-body'), message.body);
@@ -988,10 +998,19 @@
           headText.appendChild(fromLine);
           headText.appendChild(dateLine);
           head.appendChild(headText);
+          const metaLines = [];
+          if (message.from) metaLines.push('差出人: ' + message.from);
+          if (message.to) metaLines.push('宛先: ' + message.to);
+          if (message.cc) metaLines.push('CC: ' + message.cc);
+          if (message.replyTo && message.replyTo !== message.from) metaLines.push('返信先: ' + message.replyTo);
+          const meta = document.createElement('div');
+          meta.className = 'msg-meta';
+          meta.textContent = metaLines.join('\n');
           const body = document.createElement('div');
           body.className = 'msg-body';
           renderBody(body, message.body);
           block.appendChild(head);
+          if (metaLines.length > 0) block.appendChild(meta);
           block.appendChild(body);
           if (Array.isArray(message.attachments) && message.attachments.length > 0) {
             const attach = document.createElement('p');

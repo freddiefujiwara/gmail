@@ -1407,6 +1407,189 @@
         get('share-open').hidden = true;
       }
 
+      // WebMCP: let AI agents in the browser call this page's features as tools,
+      // instead of clicking through the screen. Same helper as the other apps
+      // (kept inline so the static pages need no build step or extra file).
+      //
+      // The API is still an origin trial in Chrome and keeps changing
+      // (https://developer.chrome.com/docs/ai/webmcp/updates). This helper:
+      // - uses document.modelContext (Chrome 150+) and falls back to
+      //   navigator.modelContext (older builds),
+      // - does nothing at all when neither exists, so normal browsers are unaffected,
+      // - unregisters through an AbortSignal (unregisterTool() was removed in Chrome 148).
+      // webmcp:helper:start
+      function getModelContext(scope = globalThis) {
+        const fromDocument = scope && scope.document && scope.document.modelContext;
+        const fromNavigator = scope && scope.navigator && scope.navigator.modelContext;
+        const modelContext = fromDocument || fromNavigator;
+        return modelContext && typeof modelContext.registerTool === 'function' ? modelContext : null;
+      }
+
+      function registerWebMcpTools(tools, { scope = globalThis, signal } = {}) {
+        const modelContext = getModelContext(scope);
+        if (!modelContext) return null;
+        const controller = new AbortController();
+        if (signal) {
+          if (signal.aborted) controller.abort();
+          else signal.addEventListener('abort', () => controller.abort(), { once: true });
+        }
+        for (const tool of tools) {
+          try {
+            const pending = modelContext.registerTool(tool, { signal: controller.signal });
+            if (pending && typeof pending.catch === 'function') {
+              pending.catch((error) => console.warn('[webmcp] could not register', tool.name, error));
+            }
+          } catch (error) {
+            console.warn('[webmcp] could not register', tool.name, error);
+          }
+        }
+        return controller;
+      }
+      // webmcp:helper:end
+
+      // Read-only WebMCP tools. They reuse the signed-in session and the
+      // existing gmail-gas read actions (search_threads / thread_detail /
+      // message_detail); they never send, reply or change mail, and they
+      // do not change what the screen shows. Mail is text other people
+      // wrote, so every tool is marked as untrusted content.
+      function createWebMcpTools() {
+        const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
+        const clip = (text, max) => {
+          const value = typeof text === 'string' ? text : '';
+          return value.length > max ? value.slice(0, max) + '…' : value;
+        };
+        const idOf = value => (typeof value === 'string' ? value.trim() : '');
+        // Only fixed codes, never raw errors or tokens (same rule as post()).
+        const failure = (error, what) => ({
+          error: `Could not load ${what} (${error instanceof RequestFailure ? error.code : 'NETWORK'}).`,
+        });
+        const compactMessage = message => {
+          const out = {
+            id: message.id,
+            subject: clip(message.subject, 300),
+            from: clip(message.from, 300),
+            to: clip(message.to, 1000),
+            date: message.date || null,
+            body: clip(message.body, 4000),
+          };
+          if (message.cc) out.cc = clip(message.cc, 1000);
+          if (message.replyTo && message.replyTo !== message.from) out.reply_to = clip(message.replyTo, 300);
+          if (message.truncated || (typeof message.body === 'string' && message.body.length > 4000)) out.body_truncated = true;
+          if (message.isUnread === true) out.unread = true;
+          if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+            out.attachments = message.attachments.slice(0, 20).map(a => clip(a?.name || 'file', 200));
+          }
+          return out;
+        };
+        const annotations = { readOnlyHint: true, untrustedContentHint: true };
+
+        return [
+          {
+            name: 'search_mail',
+            description: 'Search the signed-in Gmail account with Gmail search syntax (e.g. "is:unread", "from:alice", "has:attachment"). Empty query lists all mail, newest first. Returns thread summaries, 25 per page.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                query: { type: 'string', description: 'Gmail search query. Empty for all mail.' },
+                page: { type: 'integer', minimum: 0, maximum: 100, default: 0, description: 'Page number, starting at 0.' },
+                limit: { type: 'integer', minimum: 1, maximum: 25, default: 20, description: 'Maximum number of threads to return from this page (the page itself has up to 25).' },
+              },
+            },
+            annotations,
+            async execute(input = {}) {
+              const current = detailSession;
+              if (!current) return notSignedIn;
+              const query = typeof input.query === 'string' ? input.query.slice(0, 500) : '';
+              const pageNumber = Math.min(Math.max(Math.floor(Number(input.page)) || 0, 0), 100);
+              const n = Math.floor(Number(input.limit));
+              const limit = Number.isFinite(n) && n > 0 ? Math.min(n, 25) : 20;
+              try {
+                const result = await post({ action: 'search_threads', sessionToken: current, query, page: pageNumber });
+                if (result?.ok !== true || !Array.isArray(result.threads)) return { error: 'The search failed.' };
+                return {
+                  query,
+                  page: pageNumber,
+                  has_more: result.hasMore === true,
+                  ...(result.threads.length > limit ? { cut_at_limit: true } : {}),
+                  threads: result.threads.slice(0, limit).map(item => ({
+                    thread_id: item.threadId,
+                    subject: clip(item.subject, 300),
+                    from: clip(item.from, 300),
+                    date: item.date || null,
+                    snippet: clip(item.snippet, 300),
+                    message_count: item.messageCount || 1,
+                    unread: item.isUnread === true,
+                    has_attachment: item.hasAttachment === true,
+                  })),
+                };
+              } catch (error) {
+                return failure(error, 'the search results');
+              }
+            },
+          },
+          {
+            name: 'get_thread',
+            description: 'Read one mail thread by thread_id (from search_mail): subject and each message with sender, recipients, date, plain-text body (trimmed) and attachment names.',
+            inputSchema: {
+              type: 'object',
+              properties: { thread_id: { type: 'string', description: 'thread_id from search_mail.' } },
+              required: ['thread_id'],
+            },
+            annotations,
+            async execute(input = {}) {
+              const current = detailSession;
+              if (!current) return notSignedIn;
+              const threadId = idOf(input.thread_id);
+              if (!threadId) return { error: 'thread_id is required.' };
+              try {
+                const result = await post({ action: 'thread_detail', sessionToken: current, threadId });
+                if (result?.ok !== true || !result.thread || !Array.isArray(result.thread.messages)) {
+                  return { error: result?.error === 'not_found' ? 'Thread not found.' : 'Could not load the thread.' };
+                }
+                const messages = result.thread.messages;
+                return {
+                  thread_id: result.thread.id || threadId,
+                  subject: clip(result.thread.subject, 300),
+                  message_count: messages.length,
+                  // The newest 20 messages are enough for an agent; the rest is on the page.
+                  messages: messages.slice(-20).map(compactMessage),
+                };
+              } catch (error) {
+                return failure(error, 'the thread');
+              }
+            },
+          },
+          {
+            name: 'get_message',
+            description: 'Read one email by message_id (from get_thread): subject, sender, recipients, date and plain-text body (trimmed).',
+            inputSchema: {
+              type: 'object',
+              properties: { message_id: { type: 'string', description: 'Message id from get_thread.' } },
+              required: ['message_id'],
+            },
+            annotations,
+            async execute(input = {}) {
+              const current = detailSession;
+              if (!current) return notSignedIn;
+              const messageId = idOf(input.message_id);
+              if (!messageId) return { error: 'message_id is required.' };
+              try {
+                const result = await post({ action: 'message_detail', sessionToken: current, messageId });
+                if (result?.ok !== true || !result.message) {
+                  return { error: result?.error === 'not_found' ? 'Message not found.' : 'Could not load the message.' };
+                }
+                const out = compactMessage(result.message);
+                if (result.message.threadId) out.thread_id = result.message.threadId;
+                return { message: out };
+              } catch (error) {
+                return failure(error, 'the message');
+              }
+            },
+          },
+        ];
+      }
+      registerWebMcpTools(createWebMcpTools());
+
       addEventListener('load', async () => {
         if (shareToken) {
           const entered = await enterWithShare();

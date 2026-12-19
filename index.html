@@ -1429,51 +1429,35 @@
       // webmcp:helper:end
 
       // Read-only WebMCP tools. They reuse the signed-in session and the
-      // existing gmail-gas read actions (search_threads / thread_detail /
-      // message_detail); they never send, reply or change mail, and they
-      // do not change what the screen shows. Mail is text other people
-      // wrote, so every tool is marked as untrusted content.
+      // existing gmail-gas search_threads action; they never send, reply or
+      // change mail, and they do not change what the screen shows. Mail is
+      // text other people wrote, so the tool is marked as untrusted content.
+      // There is no tool that opens a thread or a message: gmail-gas
+      // thread_detail / message_detail mark the mail as read (that is what
+      // opening it on the screen should do) and have no option to skip it,
+      // so an agent reading through them would change the mailbox.
       function createWebMcpTools() {
         const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
         const clip = (text, max) => {
           const value = typeof text === 'string' ? text : '';
           return value.length > max ? value.slice(0, max) + '…' : value;
         };
-        const idOf = value => (typeof value === 'string' ? value.trim() : '');
         // Only fixed codes, never raw errors or tokens (same rule as post()).
         const failure = (error, what) => ({
           error: `Could not load ${what} (${error instanceof RequestFailure ? error.code : 'NETWORK'}).`,
         });
-        const compactMessage = message => {
-          const out = {
-            id: message.id,
-            subject: clip(message.subject, 300),
-            from: clip(message.from, 300),
-            to: clip(message.to, 1000),
-            date: message.date || null,
-            body: clip(message.body, 4000),
-          };
-          if (message.cc) out.cc = clip(message.cc, 1000);
-          if (message.replyTo && message.replyTo !== message.from) out.reply_to = clip(message.replyTo, 300);
-          if (message.truncated || (typeof message.body === 'string' && message.body.length > 4000)) out.body_truncated = true;
-          if (message.isUnread === true) out.unread = true;
-          if (Array.isArray(message.attachments) && message.attachments.length > 0) {
-            out.attachments = message.attachments.slice(0, 20).map(a => clip(a?.name || 'file', 200));
-          }
-          return out;
-        };
         const annotations = { readOnlyHint: true, untrustedContentHint: true };
 
         return [
           {
             name: 'search_mail',
-            description: 'Search the signed-in Gmail account with Gmail search syntax (e.g. "is:unread", "from:alice", "has:attachment"). Empty query lists all mail, newest first. Returns thread summaries, 25 per page.',
+            description: 'Search the signed-in Gmail account with Gmail search syntax (e.g. "is:unread", "from:alice", "has:attachment"). Empty query lists all mail, newest first. Returns one page of thread summaries (subject, sender, date, short snippet, unread flag). Mail bodies are not returned, and nothing is marked as read.',
             inputSchema: {
               type: 'object',
               properties: {
                 query: { type: 'string', description: 'Gmail search query. Empty for all mail.' },
                 page: { type: 'integer', minimum: 0, maximum: 100, default: 0, description: 'Page number, starting at 0.' },
-                limit: { type: 'integer', minimum: 1, maximum: 25, default: 20, description: 'Maximum number of threads to return from this page (the page itself has up to 25).' },
+                limit: { type: 'integer', minimum: 1, maximum: 25, default: 20, description: 'Maximum number of threads to return from this page.' },
               },
             },
             annotations,
@@ -1505,65 +1489,6 @@
                 };
               } catch (error) {
                 return failure(error, 'the search results');
-              }
-            },
-          },
-          {
-            name: 'get_thread',
-            description: 'Read one mail thread by thread_id (from search_mail): subject and each message with sender, recipients, date, plain-text body (trimmed) and attachment names.',
-            inputSchema: {
-              type: 'object',
-              properties: { thread_id: { type: 'string', description: 'thread_id from search_mail.' } },
-              required: ['thread_id'],
-            },
-            annotations,
-            async execute(input = {}) {
-              const current = detailSession;
-              if (!current) return notSignedIn;
-              const threadId = idOf(input.thread_id);
-              if (!threadId) return { error: 'thread_id is required.' };
-              try {
-                const result = await post({ action: 'thread_detail', sessionToken: current, threadId });
-                if (result?.ok !== true || !result.thread || !Array.isArray(result.thread.messages)) {
-                  return { error: result?.error === 'not_found' ? 'Thread not found.' : 'Could not load the thread.' };
-                }
-                const messages = result.thread.messages;
-                return {
-                  thread_id: result.thread.id || threadId,
-                  subject: clip(result.thread.subject, 300),
-                  message_count: messages.length,
-                  // The newest 20 messages are enough for an agent; the rest is on the page.
-                  messages: messages.slice(-20).map(compactMessage),
-                };
-              } catch (error) {
-                return failure(error, 'the thread');
-              }
-            },
-          },
-          {
-            name: 'get_message',
-            description: 'Read one email by message_id (from get_thread): subject, sender, recipients, date and plain-text body (trimmed).',
-            inputSchema: {
-              type: 'object',
-              properties: { message_id: { type: 'string', description: 'Message id from get_thread.' } },
-              required: ['message_id'],
-            },
-            annotations,
-            async execute(input = {}) {
-              const current = detailSession;
-              if (!current) return notSignedIn;
-              const messageId = idOf(input.message_id);
-              if (!messageId) return { error: 'message_id is required.' };
-              try {
-                const result = await post({ action: 'message_detail', sessionToken: current, messageId });
-                if (result?.ok !== true || !result.message) {
-                  return { error: result?.error === 'not_found' ? 'Message not found.' : 'Could not load the message.' };
-                }
-                const out = compactMessage(result.message);
-                if (result.message.threadId) out.thread_id = result.message.threadId;
-                return { message: out };
-              } catch (error) {
-                return failure(error, 'the message');
               }
             },
           },

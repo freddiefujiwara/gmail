@@ -1016,20 +1016,32 @@ for (const page of PAGES) {
     assert.deepEqual(warnings.map(w => w[1]), ['sync', 'async']);
   });
 
-  test(`[${page.label}] the page registers only the read-only WebMCP tools`, () => {
+  test(`[${page.label}] the page registers the read tools as read-only and the write tools as writes`, () => {
     const mc = fakeModelContext();
     harness(page, 'preview', '', { modelContext: mc });
+    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail', 'get_thread', 'get_message', 'send_mail', 'reply_to_mail', 'mark_thread_read']);
     // Thread/message readers peek only: gmail-gas thread_detail / message_detail mark mail as read.
-    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail', 'get_thread', 'get_message']);
-    assert.doesNotMatch(loadPage(page).match(/function createWebMcpTools\(\)[\s\S]*?registerWebMcpTools\(createWebMcpTools\(\)\)/)[0], /thread_detail'|message_detail'/);
-    for (const tool of mc.tools) {
+    assert.doesNotMatch(loadPage(page).match(/function createWebMcpTools\(\)[\s\S]*?function createWebMcpWriteTools\(\)/)[0], /thread_detail'|message_detail'/);
+    for (const tool of mc.tools.slice(0, 3)) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.annotations.untrustedContentHint, true);
       assert.equal(tool.inputSchema.type, 'object');
     }
+    for (const tool of mc.tools.slice(3)) {
+      assert.equal(tool.annotations.readOnlyHint, false);
+      assert.equal(tool.inputSchema.type, 'object');
+    }
+    // Sending mail goes out to other people and cannot be undone.
+    for (const name of ['send_mail', 'reply_to_mail']) {
+      const tool = mc.tools.find(t => t.name === name);
+      assert.equal(tool.annotations.destructiveHint, true);
+      assert.match(tool.description, /sends real email to other people and cannot be undone/);
+      assert.ok(tool.inputSchema.required.includes('confirm'));
+    }
+    assert.equal(mc.tools.find(t => t.name === 'mark_thread_read').annotations.destructiveHint, false);
     const fromNavigator = fakeModelContext();
     harness(page, 'preview', '', { navigatorModelContext: fromNavigator });
-    assert.equal(fromNavigator.tools.length, 3);
+    assert.equal(fromNavigator.tools.length, 6);
   });
 
   test(`[${page.label}] WebMCP tools need a signed-in session`, async () => {
@@ -1224,5 +1236,286 @@ for (const page of PAGES) {
     await tick();
     app.pagehide();
     assert.match((await mc.tools[0].execute({})).error, /Not signed in/);
+  });
+}
+
+// WebMCP write tools: send_mail, reply_to_mail, mark_thread_read.
+// Every request is mocked by the harness; nothing reaches gmail-gas.
+const sendConfig = { ok: true, mode: 'send', account: 'owner@example.test', zeSenders: ['shop@ze.gs', 'news@ze.gs'] };
+const validMail = { to: 'clerk@shop.example.test', subject: '架空の件名', message: '架空の本文', confirm: true };
+const writeActions = new Set(['prepare_compose', 'confirm_compose', 'send_status', 'prepare_reply', 'confirm_reply', 'thread_detail', 'message_detail']);
+const writes = app => app.seen.filter(x => writeActions.has(x.action));
+
+async function signedIn(page, mode = 'preview', options = {}) {
+  const mc = fakeModelContext();
+  const app = harness(page, mode, '', { modelContext: mc, seed: storedSeed(page), ...options });
+  await tick();
+  const tool = name => mc.tools.find(t => t.name === name);
+  return { app, mc, tool };
+}
+
+for (const page of PAGES) {
+  test(`[${page.label}] WebMCP write tools need a signed-in session and send nothing otherwise`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'send', '', { modelContext: mc });
+    const tool = name => mc.tools.find(t => t.name === name);
+    assert.match((await tool('send_mail').execute(validMail)).error, /Not signed in/);
+    assert.match((await tool('reply_to_mail').execute({ message_id: 'm1', message: 'x', confirm: true })).error, /Not signed in/);
+    assert.match((await tool('mark_thread_read').execute({ thread_id: 't1' })).error, /Not signed in/);
+    assert.equal(app.seen.length, 0);
+  });
+
+  test(`[${page.label}] WebMCP write tools stop when the saved session is gone, replaced or expired`, async () => {
+    for (const change of [
+      store => store.delete(page.sessionKey),
+      store => store.set(page.sessionKey, JSON.stringify({ sessionToken: 'another-share-link', expiresAt: '2999-01-01T00:00:00.000Z' })),
+      store => store.set(page.sessionKey, JSON.stringify({ sessionToken: 'stored-token', expiresAt: '2000-01-01T00:00:00.000Z' })),
+    ]) {
+      const { app, tool } = await signedIn(page, 'send');
+      const before = app.seen.length;
+      change(app.store);
+      assert.match((await tool('send_mail').execute(validMail)).error, /sign-in changed or ended/);
+      assert.match((await tool('reply_to_mail').execute({ message_id: 'm1', message: 'x', confirm: true })).error, /sign-in changed or ended/);
+      assert.match((await tool('mark_thread_read').execute({ thread_id: 't1' })).error, /sign-in changed or ended/);
+      assert.equal(app.seen.length, before);
+    }
+  });
+
+  test(`[${page.label}] WebMCP send_mail validates its input and needs confirm: true`, async () => {
+    const { app, tool } = await signedIn(page, 'send');
+    const send = tool('send_mail');
+    const cases = [
+      [{ ...validMail, to: undefined }, /to must be one email address/],
+      [{ ...validMail, to: 'not an address' }, /to must be one email address/],
+      [{ ...validMail, to: 'a@example.test, b@example.test' }, /to must be one email address/],
+      [{ ...validMail, subject: '  ' }, /subject is required/],
+      [{ ...validMail, subject: 'x'.repeat(161) }, /160 characters/],
+      [{ ...validMail, message: '' }, /message is required/],
+      [{ ...validMail, message: 'x'.repeat(20001) }, /20,000 characters/],
+      [{ ...validMail, from: 'bad' }, /from must be one email address/],
+      [{ ...validMail, cc: 'bad@' }, /cc must be one email address/],
+      [{ ...validMail, confirm: undefined }, /confirm: true/],
+      [{ ...validMail, confirm: 'true' }, /confirm: true/],
+    ];
+    for (const [input, pattern] of cases) assert.match((await send.execute(input)).error, pattern);
+    assert.deepEqual(writes(app), []);
+  });
+
+  test(`[${page.label}] WebMCP send_mail in preview mode checks the mail like the screen and sends nothing`, async () => {
+    const { app, tool } = await signedIn(page, 'preview');
+    // Text being typed in the compose form must survive the tool call.
+    app.get('draft-to').value = 'typing@example.test';
+    app.get('draft-message').value = 'half-written';
+    const result = plain(await tool('send_mail').execute({ ...validMail, cc: '' }));
+    assert.equal(result.ok, true);
+    assert.equal(result.mode, 'preview');
+    assert.equal(result.sent, false);
+    assert.match(result.note, /NOT sent/);
+    const [prepare, confirm] = writes(app);
+    assert.deepEqual(plain(prepare), { action: 'prepare_compose', to: 'clerk@shop.example.test', subject: '架空の件名', message: '架空の本文', from: '', cc: '', sessionToken: 'stored-token' });
+    assert.equal(confirm.action, 'confirm_compose');
+    assert.equal(confirm.confirmation, 'proof-fixture');
+    assert.equal(confirm.sessionToken, 'stored-token');
+    assert.equal(app.get('draft-to').value, 'typing@example.test');
+    assert.equal(app.get('draft-message').value, 'half-written');
+    assert.doesNotMatch(JSON.stringify(result), /stored-token|proof-fixture|AKfycb/);
+  });
+
+  test(`[${page.label}] WebMCP send_mail sends with the screen's sender defaults, waits for the outcome and refreshes the list`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: {
+      compose_status: sendConfig,
+      confirm_compose: { ok: true, mode: 'send', sent: 'pending', attempt: 'attempt-1' },
+      send_status: { ok: true, status: 'sent' },
+    } });
+    const listed = app.seen.filter(x => x.action === 'search_threads').length;
+    const result = plain(await tool('send_mail').execute(validMail));
+    assert.deepEqual(result, { ok: true, mode: 'send', sent: true,
+      mail: { to: 'clerk@shop.example.test', from: 'shop@ze.gs', cc: 'ff@ze.gs', subject: '架空の件名' } });
+    const sent = writes(app);
+    assert.deepEqual(sent.map(x => x.action), ['prepare_compose', 'confirm_compose', 'send_status']);
+    assert.equal(sent[0].from, 'shop@ze.gs');
+    assert.equal(sent[0].cc, 'ff@ze.gs');
+    assert.equal(sent[2].attempt, 'attempt-1');
+    await tick();
+    const refresh = app.seen.filter(x => x.action === 'search_threads');
+    assert.equal(refresh.length, listed + 1);
+    assert.equal(refresh.at(-1).fresh, true);
+
+    // An explicit sender and no CC are used as given.
+    app.responses.confirm_compose = { ok: true, mode: 'send', sent: true, duplicate: true };
+    const again = plain(await tool('send_mail').execute({ ...validMail, from: 'owner@example.test', cc: '' }));
+    assert.equal(again.duplicate, true);
+    assert.equal(writes(app).at(-2).from, 'owner@example.test');
+    assert.equal(writes(app).at(-2).cc, '');
+  });
+
+  test(`[${page.label}] WebMCP send_mail reports refusals, failures and unknown outcomes without raw errors`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    app.responses.prepare_compose = { ok: false, error: 'invalid_draft' };
+    assert.match((await tool('send_mail').execute(validMail)).error, /not accepted \(invalid_draft\)\. Nothing was sent/);
+    assert.equal(writes(app).some(x => x.action === 'confirm_compose'), false);
+    app.responses.prepare_compose = new Error('secret-token-in-message');
+    assert.equal((await tool('send_mail').execute(validMail)).error, 'Could not send the mail (NETWORK). Nothing was sent.');
+    app.responses.prepare_compose = { ok: true, mode: 'send', confirmation: 'proof-fixture' };
+    app.responses.confirm_compose = { ok: false, error: 'busy' };
+    assert.match((await tool('send_mail').execute(validMail)).error, /Not sent \(busy\)/);
+    app.responses.confirm_compose = new Error('secret-token-in-message');
+    const unknown = await tool('send_mail').execute(validMail);
+    assert.match(unknown.error, /Do not send it again/);
+    assert.doesNotMatch(unknown.error, /secret/);
+    app.responses.confirm_compose = { ok: true, mode: 'send', sent: 'pending', attempt: 'a2' };
+    app.responses.send_status = { ok: true, status: 'failed' };
+    assert.match((await tool('send_mail').execute(validMail)).error, /Sending failed/);
+    app.responses.send_status = { ok: true, status: 'unknown' };
+    assert.match((await tool('send_mail').execute(validMail)).error, /Could not confirm whether the mail was sent/);
+  });
+
+  test(`[${page.label}] WebMCP send_mail says when sending is not available`, async () => {
+    const { app, tool } = await signedIn(page, false);
+    assert.match((await tool('send_mail').execute(validMail)).error, /not available/);
+    assert.match((await tool('reply_to_mail').execute({ message_id: 'm1', message: 'x', confirm: true })).error, /not available/);
+    assert.deepEqual(writes(app), []);
+  });
+
+  test(`[${page.label}] WebMCP send_mail never confirms after the sign-in changes between the check and the send`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    app.responses.exchange_session = { ok: true, sessionToken: 'other-account-token', expiresAt: '2999-01-01T00:00:00.000Z' };
+    app.responses.prepare_compose = async body => {
+      assert.equal(body.sessionToken, 'stored-token');
+      await app.login({ credential: 'fictional-other-google-id' });
+      return { ok: true, mode: 'send', confirmation: 'proof-fixture' };
+    };
+    assert.match((await tool('send_mail').execute(validMail)).error, /sign-in changed or ended.*Nothing more was done/);
+    assert.equal(app.seen.some(x => x.action === 'confirm_compose'), false);
+
+    // A different share link saved on this device (same page session) stops it too.
+    const second = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    second.app.responses.prepare_compose = async () => {
+      second.app.store.set(page.sessionKey, JSON.stringify({ sessionToken: 'another-share-link', expiresAt: '2999-01-01T00:00:00.000Z' }));
+      return { ok: true, mode: 'send', confirmation: 'proof-fixture' };
+    };
+    assert.match((await second.tool('send_mail').execute(validMail)).error, /sign-in changed or ended/);
+    assert.equal(second.app.seen.some(x => x.action === 'confirm_compose'), false);
+  });
+
+  test(`[${page.label}] WebMCP send_mail drops the result when the sign-in ends while sending`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    const listed = app.seen.filter(x => x.action === 'search_threads').length;
+    app.responses.confirm_compose = async () => { app.pagehide(); return { ok: true, mode: 'send', sent: true }; };
+    const result = plain(await tool('send_mail').execute(validMail));
+    assert.deepEqual(Object.keys(result), ['error']);
+    assert.match(result.error, /may already have been sent: do not send it again/);
+    await tick();
+    // Nothing is shown on the screen afterwards.
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').length, listed);
+    assert.equal(app.get('compose-status').textContent, '');
+
+    // Same while waiting for the outcome of a pending send.
+    const second = await signedIn(page, 'send', { responses: {
+      compose_status: sendConfig,
+      confirm_compose: { ok: true, mode: 'send', sent: 'pending', attempt: 'a3' },
+    } });
+    second.app.responses.send_status = async () => { second.app.pagehide(); return { ok: true, status: 'sent' }; };
+    assert.match((await second.tool('send_mail').execute(validMail)).error, /may already have been sent/);
+  });
+
+  test(`[${page.label}] WebMCP reply_to_mail validates its input and needs confirm: true`, async () => {
+    const { app, tool } = await signedIn(page, 'send');
+    const reply = tool('reply_to_mail');
+    const ok = { message_id: 'msgfixture1', message: '架空の返信', confirm: true };
+    const cases = [
+      [{ ...ok, message_id: '' }, /message_id is required/],
+      [{ ...ok, message_id: '../x' }, /not a valid message id/],
+      [{ ...ok, message: ' ' }, /message is required/],
+      [{ ...ok, message: 'x'.repeat(20001) }, /20,000 characters/],
+      [{ ...ok, from: 'nope' }, /from must be one email address/],
+      [{ ...ok, cc: 'a@b c' }, /cc must be one email address/],
+      [{ ...ok, confirm: false }, /confirm: true/],
+    ];
+    for (const [input, pattern] of cases) assert.match((await reply.execute(input)).error, pattern);
+    assert.deepEqual(writes(app), []);
+    assert.equal(app.seen.some(x => x.action === 'peek_message'), false);
+  });
+
+  test(`[${page.label}] WebMCP reply_to_mail replies from the addressed alias without marking the mail read`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: {
+      compose_status: sendConfig,
+      peek_message: { ok: true, message: { id: 'msgfixture1', to: 'Shop <shop@ze.gs>', from: 'Clerk <clerk@example.test>', subject: '架空の用件', body: 'x' } },
+      prepare_reply: { ok: true, mode: 'send', confirmation: 'reply-proof-fixture',
+        preview: { to: 'Clerk <clerk@example.test>', from: 'shop@ze.gs', cc: 'ff@ze.gs', subject: 'Re: 架空の用件' } },
+      confirm_reply: { ok: true, mode: 'send', sent: true },
+    } });
+    const result = plain(await tool('reply_to_mail').execute({ message_id: ' msgfixture1 ', message: '架空の返信', confirm: true }));
+    assert.deepEqual(result, { ok: true, mode: 'send', sent: true, reply: {
+      message_id: 'msgfixture1', to: 'Clerk <clerk@example.test>', from: 'shop@ze.gs', cc: 'ff@ze.gs', subject: 'Re: 架空の用件' } });
+    const sent = writes(app);
+    assert.deepEqual(sent.map(x => x.action), ['prepare_reply', 'confirm_reply']);
+    assert.deepEqual(plain(sent[0]), { action: 'prepare_reply', messageId: 'msgfixture1', message: '架空の返信', from: 'shop@ze.gs', cc: 'ff@ze.gs', sessionToken: 'stored-token' });
+    assert.equal(sent[1].confirmation, 'reply-proof-fixture');
+    assert.equal(app.seen.some(x => x.action === 'message_detail'), false);
+
+    // Given a sender, it does not even peek.
+    const peeks = app.seen.filter(x => x.action === 'peek_message').length;
+    await tool('reply_to_mail').execute({ message_id: 'msgfixture1', message: 'x', from: 'owner@example.test', confirm: true });
+    assert.equal(app.seen.filter(x => x.action === 'peek_message').length, peeks);
+    assert.equal(writes(app).at(-2).from, 'owner@example.test');
+    assert.equal(writes(app).at(-2).cc, '');
+
+    app.responses.peek_message = { ok: false, error: 'not_found' };
+    assert.equal((await tool('reply_to_mail').execute({ message_id: 'gone', message: 'x', confirm: true })).error, 'Message not found.');
+  });
+
+  test(`[${page.label}] WebMCP reply_to_mail in preview mode sends nothing`, async () => {
+    const { app, tool } = await signedIn(page, 'preview');
+    const result = plain(await tool('reply_to_mail').execute({ message_id: 'msgfixture1', message: 'x', confirm: true }));
+    assert.equal(result.sent, false);
+    assert.equal(result.mode, 'preview');
+    assert.equal(result.reply.subject, 'Re: 架空の用件');
+    assert.deepEqual(writes(app).map(x => x.action), ['prepare_reply', 'confirm_reply']);
+  });
+
+  test(`[${page.label}] WebMCP reply_to_mail stops when the sign-in changes mid-request`, async () => {
+    const { app, tool } = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    app.responses.exchange_session = { ok: true, sessionToken: 'other-account-token', expiresAt: '2999-01-01T00:00:00.000Z' };
+    app.responses.peek_message = async () => {
+      await app.login({ credential: 'fictional-other-google-id' });
+      return { ok: true, message: { id: 'm1', to: 'shop@ze.gs' } };
+    };
+    assert.match((await tool('reply_to_mail').execute({ message_id: 'm1', message: 'x', confirm: true })).error, /sign-in changed or ended/);
+    assert.deepEqual(writes(app), []);
+
+    const second = await signedIn(page, 'send', { responses: { compose_status: sendConfig } });
+    second.app.responses.confirm_reply = async () => { second.app.pagehide(); return { ok: true, mode: 'send', sent: true }; };
+    const result = plain(await second.tool('reply_to_mail').execute({ message_id: 'm1', message: 'x', from: 'shop@ze.gs', confirm: true }));
+    assert.deepEqual(Object.keys(result), ['error']);
+    assert.match(result.error, /may already have been sent/);
+  });
+
+  test(`[${page.label}] WebMCP mark_thread_read marks the thread read like opening it and returns no content`, async () => {
+    const { app, tool } = await signedIn(page, 'preview');
+    const listed = app.seen.filter(x => x.action === 'search_threads').length;
+    const result = plain(await tool('mark_thread_read').execute({ thread_id: ' threadfixture1 ' }));
+    assert.deepEqual(result, { ok: true, thread_id: 'threadfixture1', marked_read: true });
+    assert.deepEqual(plain(writes(app)), [{ action: 'thread_detail', threadId: 'threadfixture1', sessionToken: 'stored-token' }]);
+    await tick();
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').length, listed + 1);
+    // The screen stays where it was.
+    assert.equal(app.get('thread').hidden, true);
+
+    assert.match((await tool('mark_thread_read').execute({})).error, /thread_id is required/);
+    assert.match((await tool('mark_thread_read').execute({ thread_id: 'a/b' })).error, /not a valid thread id/);
+    app.responses.thread_detail = { ok: false, error: 'not_found' };
+    assert.equal((await tool('mark_thread_read').execute({ thread_id: 'gone' })).error, 'Thread not found.');
+    app.responses.thread_detail = new Error('secret-token-in-message');
+    assert.equal((await tool('mark_thread_read').execute({ thread_id: 'x' })).error, 'Could not mark the thread as read (NETWORK).');
+  });
+
+  test(`[${page.label}] WebMCP mark_thread_read drops the result when the sign-in ends mid-request`, async () => {
+    const { app, tool } = await signedIn(page, 'preview');
+    const listed = app.seen.filter(x => x.action === 'search_threads').length;
+    app.responses.thread_detail = async () => { app.pagehide(); return app.responses.search_threads && { ok: true, thread: { id: 't', messages: [] } }; };
+    assert.match((await tool('mark_thread_read').execute({ thread_id: 't' })).error, /sign-in changed or ended/);
+    await tick();
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').length, listed);
   });
 }

@@ -1448,9 +1448,10 @@
       // webmcp:helper:end
 
       // Read-only WebMCP tools. They reuse the signed-in session and the
-      // existing gmail-gas read actions (search_threads / thread_detail /
-      // message_detail); they never send, reply or change mail, and they
-      // do not change what the screen shows. Mail is text other people
+      // existing gmail-gas read actions (search_threads, and the peek
+      // actions peek_thread / peek_message, which do not mark mail
+      // read unlike opening it on screen); they never send, reply or
+      // change mail, and they do not change what the screen shows. Mail is text other people
       // wrote, so every tool is marked as untrusted content.
       function createWebMcpTools() {
         const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
@@ -1542,7 +1543,7 @@
               const threadId = idOf(input.thread_id);
               if (!threadId) return { error: 'thread_id is required.' };
               try {
-                const result = await post({ action: 'thread_detail', sessionToken: current, threadId });
+                const result = await post({ action: 'peek_thread', sessionToken: current, threadId });
                 if (result?.ok !== true || !result.thread || !Array.isArray(result.thread.messages)) {
                   return { error: result?.error === 'not_found' ? 'Thread not found.' : 'Could not load the thread.' };
                 }
@@ -1574,7 +1575,7 @@
               const messageId = idOf(input.message_id);
               if (!messageId) return { error: 'message_id is required.' };
               try {
-                const result = await post({ action: 'message_detail', sessionToken: current, messageId });
+                const result = await post({ action: 'peek_message', sessionToken: current, messageId });
                 if (result?.ok !== true || !result.message) {
                   return { error: result?.error === 'not_found' ? 'Message not found.' : 'Could not load the message.' };
                 }

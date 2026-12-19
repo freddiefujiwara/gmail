@@ -95,6 +95,8 @@ function harness(page, mode = 'preview', search = '', options = {}) {
     }] } },
     ...(options.responses || {}),
   };
+  responses.peek_message ??= responses.message_detail;
+  responses.peek_thread ??= responses.thread_detail;
   const loc = {
     search, pathname: options.pathname ?? '/gmail/', hash: options.hash ?? '',
     origin: 'https://freddiefujiwara.com',
@@ -1045,7 +1047,7 @@ for (const page of PAGES) {
       seed: storedSeed(page),
       responses: {
         search_threads: { ok: true, page: 1, pageSize: 25, hasMore: true, threads },
-        thread_detail: { ok: true, thread: { id: 'threadfixture1', subject: '架空の用件', messages: [{
+        peek_thread: { ok: true, thread: { id: 'threadfixture1', subject: '架空の用件', messages: [{
           id: 'm1', subject: '架空の用件', from: 'Sender <s@example.test>', to: 'owner@example.test',
           cc: '', replyTo: 'Sender <s@example.test>', date: '2026-11-28T03:00:00.000Z', body: longBody,
           truncated: false, isUnread: true, attachments: [{ name: 'a.pdf' }],
@@ -1079,7 +1081,8 @@ for (const page of PAGES) {
     assert.deepEqual(message.attachments, ['a.pdf']);
     assert.equal('reply_to' in message, false);
     assert.equal('cc' in message, false);
-    assert.equal(app.seen.find(x => x.action === 'thread_detail').threadId, 'threadfixture1');
+    assert.equal(app.seen.find(x => x.action === 'peek_thread').threadId, 'threadfixture1');
+    assert.equal(app.seen.some(x => x.action === 'thread_detail' || x.action === 'message_detail'), false);
 
     const one = plain(await tool('get_message').execute({ message_id: 'msgfixture1' }));
     assert.equal(one.message.id, 'msgfixture1');
@@ -1091,7 +1094,7 @@ for (const page of PAGES) {
     assert.match((await tool('get_thread').execute({})).error, /thread_id/);
     assert.match((await tool('get_message').execute({ message_id: '' })).error, /message_id/);
 
-    const reads = new Set(['validate_session', 'compose_status', 'search_threads', 'thread_detail', 'message_detail']);
+    const reads = new Set(['validate_session', 'compose_status', 'search_threads', 'peek_thread', 'peek_message']);
     assert.deepEqual(app.seen.filter(x => !reads.has(x.action)), []);
     // The tools do not change the screen.
     assert.equal(app.get('thread').hidden, true);
@@ -1104,8 +1107,8 @@ for (const page of PAGES) {
       modelContext: mc,
       seed: storedSeed(page),
       responses: {
-        thread_detail: { ok: false, error: 'not_found' },
-        message_detail: { ok: false, error: 'boom' },
+        peek_thread: { ok: false, error: 'not_found' },
+        peek_message: { ok: false, error: 'boom' },
       },
     });
     await tick();
@@ -1117,11 +1120,11 @@ for (const page of PAGES) {
     app.responses.search_threads = new Error('secret-token-in-message');
     const failed = await tool('search_mail').execute({});
     assert.equal(failed.error, 'Could not load the search results (NETWORK).');
-    app.responses.thread_detail = new Error('x');
+    app.responses.peek_thread = new Error('x');
     assert.match((await tool('get_thread').execute({ thread_id: 'x' })).error, /\(NETWORK\)/);
-    app.responses.message_detail = { ok: false, error: 'not_found' };
+    app.responses.peek_message = { ok: false, error: 'not_found' };
     assert.equal((await tool('get_message').execute({ message_id: 'x' })).error, 'Message not found.');
-    app.responses.message_detail = new Error('x');
+    app.responses.peek_message = new Error('x');
     assert.match((await tool('get_message').execute({ message_id: 'x' })).error, /\(NETWORK\)/);
   });
 

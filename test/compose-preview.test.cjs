@@ -1016,11 +1016,11 @@ for (const page of PAGES) {
     assert.deepEqual(warnings.map(w => w[1]), ['sync', 'async']);
   });
 
-  test(`[${page.label}] the page registers only the read-only search_mail WebMCP tool`, () => {
+  test(`[${page.label}] the page registers only the read-only WebMCP tools`, () => {
     const mc = fakeModelContext();
     harness(page, 'preview', '', { modelContext: mc });
-    // No thread or message reader: gmail-gas thread_detail / message_detail mark mail as read.
-    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail']);
+    // Thread/message readers peek only: gmail-gas thread_detail / message_detail mark mail as read.
+    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail', 'get_thread', 'get_message']);
     assert.doesNotMatch(loadPage(page).match(/function createWebMcpTools\(\)[\s\S]*?registerWebMcpTools\(createWebMcpTools\(\)\)/)[0], /thread_detail'|message_detail'/);
     for (const tool of mc.tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
@@ -1029,7 +1029,7 @@ for (const page of PAGES) {
     }
     const fromNavigator = fakeModelContext();
     harness(page, 'preview', '', { navigatorModelContext: fromNavigator });
-    assert.equal(fromNavigator.tools.length, 1);
+    assert.equal(fromNavigator.tools.length, 3);
   });
 
   test(`[${page.label}] WebMCP tools need a signed-in session`, async () => {
@@ -1043,6 +1043,7 @@ for (const page of PAGES) {
 
   test(`[${page.label}] WebMCP search_mail returns summaries only and never opens or marks mail`, async () => {
     const mc = fakeModelContext();
+    const longBody = 'あ'.repeat(5000);
     const threads = Array.from({ length: 25 }, (_, i) => ({
       threadId: 'th' + i, subject: 'S' + i, from: 'A <a@example.test>', date: '2026-11-28T03:00:00.000Z',
       snippet: 'x'.repeat(400), messageCount: 2, isUnread: i === 0, hasAttachment: i === 1,
@@ -1060,10 +1061,10 @@ for (const page of PAGES) {
       },
     });
     await tick();
-    const tool = mc.tools.find(t => t.name === 'search_mail');
-    assert.match(tool.description, /nothing is marked as read/);
+    const tool = name => mc.tools.find(t => t.name === name);
+    assert.match(tool('search_mail').description, /nothing is marked as read/);
 
-    const found = plain(await tool.execute({ query: 'is:unread', page: 1 }));
+    const found = plain(await tool('search_mail').execute({ query: 'is:unread', page: 1 }));
     assert.equal(found.page, 1);
     assert.equal(found.has_more, true);
     assert.equal(found.cut_at_limit, true);
@@ -1075,7 +1076,7 @@ for (const page of PAGES) {
     assert.equal('body' in found.threads[0], false);
     const search = app.seen.filter(x => x.action === 'search_threads').at(-1);
     assert.deepEqual(plain(search), { action: 'search_threads', sessionToken: 'stored-token', query: 'is:unread', page: 1 });
-    assert.equal((await tool.execute({ limit: 99, page: -3 })).threads.length, 25);
+    assert.equal((await tool('search_mail').execute({ limit: 99, page: -3 })).threads.length, 25);
     assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).page, 0);
 
     const thread = plain(await tool('get_thread').execute({ thread_id: ' threadfixture1 ' }));
@@ -1119,11 +1120,11 @@ for (const page of PAGES) {
       },
     });
     await tick();
-    const tool = mc.tools.find(t => t.name === 'search_mail');
+    const tool = name => mc.tools.find(t => t.name === name);
     app.responses.search_threads = { ok: false };
-    assert.equal((await tool.execute({})).error, 'The search failed.');
+    assert.equal((await tool('search_mail').execute({})).error, 'The search failed.');
     app.responses.search_threads = new Error('secret-token-in-message');
-    const failed = await tool.execute({});
+    const failed = await tool('search_mail').execute({});
     assert.equal(failed.error, 'Could not load the search results (NETWORK).');
     app.responses.peek_thread = new Error('x');
     assert.match((await tool('get_thread').execute({ thread_id: 'x' })).error, /\(NETWORK\)/);

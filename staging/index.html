@@ -1468,10 +1468,29 @@
           const value = typeof text === 'string' ? text : '';
           return value.length > max ? value.slice(0, max) + '…' : value;
         };
+        const idOf = value => (typeof value === 'string' ? value.trim() : '');
         // Only fixed codes, never raw errors or tokens (same rule as post()).
         const failure = (error, what) => ({
           error: `Could not load ${what} (${error instanceof RequestFailure ? error.code : 'NETWORK'}).`,
         });
+        const compactMessage = message => {
+          const out = {
+            id: message.id,
+            subject: clip(message.subject, 300),
+            from: clip(message.from, 300),
+            to: clip(message.to, 1000),
+            date: message.date || null,
+            body: clip(message.body, 4000),
+          };
+          if (message.cc) out.cc = clip(message.cc, 1000);
+          if (message.replyTo && message.replyTo !== message.from) out.reply_to = clip(message.replyTo, 300);
+          if (message.truncated || (typeof message.body === 'string' && message.body.length > 4000)) out.body_truncated = true;
+          if (message.isUnread === true) out.unread = true;
+          if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+            out.attachments = message.attachments.slice(0, 20).map(a => clip(a?.name || 'file', 200));
+          }
+          return out;
+        };
         const annotations = { readOnlyHint: true, untrustedContentHint: true };
 
         return [
@@ -1532,11 +1551,13 @@
             annotations,
             async execute(input = {}) {
               const current = detailSession;
+              const epoch = sessionEpoch;
               if (!current) return notSignedIn;
               const threadId = idOf(input.thread_id);
               if (!threadId) return { error: 'thread_id is required.' };
               try {
                 const result = await post({ action: 'peek_thread', sessionToken: current, threadId });
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 if (result?.ok !== true || !result.thread || !Array.isArray(result.thread.messages)) {
                   return { error: result?.error === 'not_found' ? 'Thread not found.' : 'Could not load the thread.' };
                 }
@@ -1549,6 +1570,7 @@
                   messages: messages.slice(-20).map(compactMessage),
                 };
               } catch (error) {
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 return failure(error, 'the thread');
               }
             },
@@ -1564,11 +1586,13 @@
             annotations,
             async execute(input = {}) {
               const current = detailSession;
+              const epoch = sessionEpoch;
               if (!current) return notSignedIn;
               const messageId = idOf(input.message_id);
               if (!messageId) return { error: 'message_id is required.' };
               try {
                 const result = await post({ action: 'peek_message', sessionToken: current, messageId });
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 if (result?.ok !== true || !result.message) {
                   return { error: result?.error === 'not_found' ? 'Message not found.' : 'Could not load the message.' };
                 }
@@ -1576,6 +1600,7 @@
                 if (result.message.threadId) out.thread_id = result.message.threadId;
                 return { message: out };
               } catch (error) {
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 return failure(error, 'the message');
               }
             },

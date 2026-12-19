@@ -137,6 +137,10 @@ function harness(page, mode = 'preview', search = '', options = {}) {
       seen.push(body);
       if (options.requestFailure && body.action === 'search_threads') return options.requestFailure();
       if (responses[body.action] instanceof Error) throw responses[body.action];
+      if (typeof responses[body.action] === 'function') {
+        const value = await responses[body.action](body);
+        return { ok: true, json: async () => value };
+      }
       return { ok: true, json: async () => responses[body.action] };
     },
   });
@@ -1012,10 +1016,12 @@ for (const page of PAGES) {
     assert.deepEqual(warnings.map(w => w[1]), ['sync', 'async']);
   });
 
-  test(`[${page.label}] the page registers three read-only WebMCP mail tools`, () => {
+  test(`[${page.label}] the page registers only the read-only search_mail WebMCP tool`, () => {
     const mc = fakeModelContext();
     harness(page, 'preview', '', { modelContext: mc });
-    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail', 'get_thread', 'get_message']);
+    // No thread or message reader: gmail-gas thread_detail / message_detail mark mail as read.
+    assert.deepEqual(mc.tools.map(t => t.name), ['search_mail']);
+    assert.doesNotMatch(loadPage(page).match(/function createWebMcpTools\(\)[\s\S]*?registerWebMcpTools\(createWebMcpTools\(\)\)/)[0], /thread_detail'|message_detail'/);
     for (const tool of mc.tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.annotations.untrustedContentHint, true);
@@ -1023,7 +1029,7 @@ for (const page of PAGES) {
     }
     const fromNavigator = fakeModelContext();
     harness(page, 'preview', '', { navigatorModelContext: fromNavigator });
-    assert.equal(fromNavigator.tools.length, 3);
+    assert.equal(fromNavigator.tools.length, 1);
   });
 
   test(`[${page.label}] WebMCP tools need a signed-in session`, async () => {
@@ -1035,9 +1041,8 @@ for (const page of PAGES) {
     assert.equal(app.seen.length, 0);
   });
 
-  test(`[${page.label}] WebMCP tools search, read a thread and read a message without sending`, async () => {
+  test(`[${page.label}] WebMCP search_mail returns summaries only and never opens or marks mail`, async () => {
     const mc = fakeModelContext();
-    const longBody = 'あ'.repeat(5000);
     const threads = Array.from({ length: 25 }, (_, i) => ({
       threadId: 'th' + i, subject: 'S' + i, from: 'A <a@example.test>', date: '2026-11-28T03:00:00.000Z',
       snippet: 'x'.repeat(400), messageCount: 2, isUnread: i === 0, hasAttachment: i === 1,
@@ -1055,9 +1060,10 @@ for (const page of PAGES) {
       },
     });
     await tick();
-    const tool = name => mc.tools.find(t => t.name === name);
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    assert.match(tool.description, /nothing is marked as read/);
 
-    const found = plain(await tool('search_mail').execute({ query: 'is:unread', page: 1 }));
+    const found = plain(await tool.execute({ query: 'is:unread', page: 1 }));
     assert.equal(found.page, 1);
     assert.equal(found.has_more, true);
     assert.equal(found.cut_at_limit, true);
@@ -1066,9 +1072,10 @@ for (const page of PAGES) {
       thread_id: 'th0', subject: 'S0', from: 'A <a@example.test>', date: '2026-11-28T03:00:00.000Z',
       snippet: 'x'.repeat(300) + '…', message_count: 2, unread: true, has_attachment: false,
     });
+    assert.equal('body' in found.threads[0], false);
     const search = app.seen.filter(x => x.action === 'search_threads').at(-1);
     assert.deepEqual(plain(search), { action: 'search_threads', sessionToken: 'stored-token', query: 'is:unread', page: 1 });
-    assert.equal((await tool('search_mail').execute({ limit: 99, page: -3 })).threads.length, 25);
+    assert.equal((await tool.execute({ limit: 99, page: -3 })).threads.length, 25);
     assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).page, 0);
 
     const thread = plain(await tool('get_thread').execute({ thread_id: ' threadfixture1 ' }));
@@ -1096,12 +1103,12 @@ for (const page of PAGES) {
 
     const reads = new Set(['validate_session', 'compose_status', 'search_threads', 'peek_thread', 'peek_message']);
     assert.deepEqual(app.seen.filter(x => !reads.has(x.action)), []);
-    // The tools do not change the screen.
+    // The tool does not change the screen.
     assert.equal(app.get('thread').hidden, true);
     assert.equal(app.get('detail').hidden, true);
   });
 
-  test(`[${page.label}] WebMCP tools report not found and request failures without raw errors`, async () => {
+  test(`[${page.label}] WebMCP search_mail reports failures without raw errors`, async () => {
     const mc = fakeModelContext();
     const app = harness(page, 'preview', '', {
       modelContext: mc,
@@ -1112,13 +1119,11 @@ for (const page of PAGES) {
       },
     });
     await tick();
-    const tool = name => mc.tools.find(t => t.name === name);
-    assert.match((await tool('get_thread').execute({ thread_id: 'x' })).error, /not found/);
-    assert.equal((await tool('get_message').execute({ message_id: 'x' })).error, 'Could not load the message.');
+    const tool = mc.tools.find(t => t.name === 'search_mail');
     app.responses.search_threads = { ok: false };
-    assert.equal((await tool('search_mail').execute({})).error, 'The search failed.');
+    assert.equal((await tool.execute({})).error, 'The search failed.');
     app.responses.search_threads = new Error('secret-token-in-message');
-    const failed = await tool('search_mail').execute({});
+    const failed = await tool.execute({});
     assert.equal(failed.error, 'Could not load the search results (NETWORK).');
     app.responses.peek_thread = new Error('x');
     assert.match((await tool('get_thread').execute({ thread_id: 'x' })).error, /\(NETWORK\)/);
@@ -1126,6 +1131,62 @@ for (const page of PAGES) {
     assert.equal((await tool('get_message').execute({ message_id: 'x' })).error, 'Message not found.');
     app.responses.peek_message = new Error('x');
     assert.match((await tool('get_message').execute({ message_id: 'x' })).error, /\(NETWORK\)/);
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results when the account switches mid-search`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    const fixture = app.responses.search_threads;
+    app.responses.exchange_session = { ok: true, sessionToken: 'other-account-token', expiresAt: '2999-01-01T00:00:00.000Z' };
+    app.responses.search_threads = async body => {
+      // The first account's search is in flight when the user signs in as someone else.
+      app.responses.search_threads = fixture;
+      assert.equal(body.sessionToken, 'stored-token');
+      await app.login({ credential: 'fictional-other-google-id' });
+      return { ok: true, page: 0, hasMore: false, threads: [{ threadId: 'first-account-thread', subject: 'first account mail' }] };
+    };
+    const result = plain(await tool.execute({ query: 'is:unread' }));
+    assert.deepEqual(result, { error: 'The sign-in changed while searching (signed out or switched account). Search again.' });
+    assert.doesNotMatch(JSON.stringify(result), /first account/);
+    // The next call runs under the new account.
+    const next = plain(await tool.execute({}));
+    assert.equal(next.threads[0].thread_id, 'threadfixture1');
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).sessionToken, 'other-account-token');
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results when signed in again mid-search with the same token`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc });
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    const fixture = app.responses.search_threads;
+    app.responses.search_threads = async () => {
+      app.responses.search_threads = fixture;
+      // exchange_session hands out the same fixture token again.
+      await app.login({ credential: 'fictional-google-id' });
+      return fixture;
+    };
+    assert.match((await tool.execute({})).error, /sign-in changed/);
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results and errors when signed out mid-search`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    app.responses.search_threads = async () => { app.pagehide(); return { ok: true, page: 0, hasMore: false, threads: [{ threadId: 'x' }] }; };
+    assert.match((await tool.execute({})).error, /sign-in changed/);
+    assert.match((await tool.execute({})).error, /Not signed in/);
+
+    // Same when the in-flight request then fails: no raw error, just the session change.
+    const mc2 = fakeModelContext();
+    const app2 = harness(page, 'preview', '', { modelContext: mc2, seed: storedSeed(page) });
+    await tick();
+    app2.responses.search_threads = async () => { app2.pagehide(); throw new Error('secret-token-in-message'); };
+    assert.equal((await mc2.tools[0].execute({})).error, 'The sign-in changed while searching (signed out or switched account). Search again.');
   });
 
   test(`[${page.label}] WebMCP tools stop working after leaving the page`, async () => {

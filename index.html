@@ -539,6 +539,10 @@
       detailContent.hidden = true;
       replyReview.hidden = true;
       let detailSession;
+      // Bumped on every sign-in, sign-out and account switch, so a request
+      // that started under one session can tell the session changed even
+      // when a later sign-in happens to reuse the same token.
+      let sessionEpoch = 0;
       let preparedReply;
       let replyCcTouched = false;
       // GitHub Pages serves 404.html for app paths such as
@@ -612,6 +616,7 @@
       }
       function clearDetail() {
         detailSession = undefined;
+        sessionEpoch++;
         detail.hidden = true;
         detailContent.hidden = true;
         replyFields.disabled = false;
@@ -1206,6 +1211,7 @@
 
       async function enterSession(attempt, sessionToken, firstPage) {
         detailSession = sessionToken;
+        sessionEpoch++;
         gate.hidden = true;
         toolbar.hidden = false;
         get('share-open').hidden = false;
@@ -1436,50 +1442,35 @@
       // wrote, so every tool is marked as untrusted content.
       function createWebMcpTools() {
         const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
+        // The user signed out or switched account while the request was in
+        // flight: never hand back the earlier account's mail.
+        const sessionChanged = { error: 'The sign-in changed while searching (signed out or switched account). Search again.' };
         const clip = (text, max) => {
           const value = typeof text === 'string' ? text : '';
           return value.length > max ? value.slice(0, max) + '…' : value;
         };
-        const idOf = value => (typeof value === 'string' ? value.trim() : '');
         // Only fixed codes, never raw errors or tokens (same rule as post()).
         const failure = (error, what) => ({
           error: `Could not load ${what} (${error instanceof RequestFailure ? error.code : 'NETWORK'}).`,
         });
-        const compactMessage = message => {
-          const out = {
-            id: message.id,
-            subject: clip(message.subject, 300),
-            from: clip(message.from, 300),
-            to: clip(message.to, 1000),
-            date: message.date || null,
-            body: clip(message.body, 4000),
-          };
-          if (message.cc) out.cc = clip(message.cc, 1000);
-          if (message.replyTo && message.replyTo !== message.from) out.reply_to = clip(message.replyTo, 300);
-          if (message.truncated || (typeof message.body === 'string' && message.body.length > 4000)) out.body_truncated = true;
-          if (message.isUnread === true) out.unread = true;
-          if (Array.isArray(message.attachments) && message.attachments.length > 0) {
-            out.attachments = message.attachments.slice(0, 20).map(a => clip(a?.name || 'file', 200));
-          }
-          return out;
-        };
         const annotations = { readOnlyHint: true, untrustedContentHint: true };
 
         return [
           {
             name: 'search_mail',
-            description: 'Search the signed-in Gmail account with Gmail search syntax (e.g. "is:unread", "from:alice", "has:attachment"). Empty query lists all mail, newest first. Returns thread summaries, 25 per page.',
+            description: 'Search the signed-in Gmail account with Gmail search syntax (e.g. "is:unread", "from:alice", "has:attachment"). Empty query lists all mail, newest first. Returns one page of thread summaries (subject, sender, date, short snippet, unread flag). Mail bodies are not returned, and nothing is marked as read.',
             inputSchema: {
               type: 'object',
               properties: {
                 query: { type: 'string', description: 'Gmail search query. Empty for all mail.' },
                 page: { type: 'integer', minimum: 0, maximum: 100, default: 0, description: 'Page number, starting at 0.' },
-                limit: { type: 'integer', minimum: 1, maximum: 25, default: 20, description: 'Maximum number of threads to return from this page (the page itself has up to 25).' },
+                limit: { type: 'integer', minimum: 1, maximum: 25, default: 20, description: 'Maximum number of threads to return from this page.' },
               },
             },
             annotations,
             async execute(input = {}) {
               const current = detailSession;
+              const epoch = sessionEpoch;
               if (!current) return notSignedIn;
               const query = typeof input.query === 'string' ? input.query.slice(0, 500) : '';
               const pageNumber = Math.min(Math.max(Math.floor(Number(input.page)) || 0, 0), 100);
@@ -1487,6 +1478,7 @@
               const limit = Number.isFinite(n) && n > 0 ? Math.min(n, 25) : 20;
               try {
                 const result = await post({ action: 'search_threads', sessionToken: current, query, page: pageNumber });
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 if (result?.ok !== true || !Array.isArray(result.threads)) return { error: 'The search failed.' };
                 return {
                   query,
@@ -1505,6 +1497,7 @@
                   })),
                 };
               } catch (error) {
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 return failure(error, 'the search results');
               }
             },

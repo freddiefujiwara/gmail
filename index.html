@@ -391,17 +391,23 @@
       }
       // A ze-route send is only accepted synchronously; the outcome is
       // recorded by the home server's report, so poll for it briefly.
+      // Resolves to 'sent', 'failed', 'unknown', or 'stale' when the
+      // caller's session is no longer current (checked before and after
+      // every request).
       async function pollSendStatus(attempt, sessionToken, showStatus, isCurrent) {
         for (let i = 0; i < 8; i++) {
           if (i > 0) await new Promise(resolve => setTimeout(resolve, 2000));
+          if (!isCurrent()) return 'stale';
           let data;
           try { data = await post({ action: 'send_status', sessionToken, attempt }); } catch { continue; }
-          if (!isCurrent()) return;
-          if (data?.ok === true && data.status === 'sent') { showStatus('送信しました。'); return; }
-          if (data?.ok === true && data.status === 'failed') { showStatus('送信に失敗しました。', true); return; }
+          if (!isCurrent()) return 'stale';
+          if (data?.ok === true && data.status === 'sent') { showStatus('送信しました。'); return 'sent'; }
+          if (data?.ok === true && data.status === 'failed') { showStatus('送信に失敗しました。', true); return 'failed'; }
           if (data?.ok === true && data.status === 'unknown') break;
         }
-        if (isCurrent()) showStatus('送信結果を確認できませんでした。再送はしないでください。', true);
+        if (!isCurrent()) return 'stale';
+        showStatus('送信結果を確認できませんでした。再送はしないでください。', true);
+        return 'unknown';
       }
 
       function holdAfterUnconfirmedDelivery() {
@@ -467,10 +473,20 @@
         syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
       });
       get('draft-cc').addEventListener('input', () => { composeCcTouched = true; });
+      // The ze sender whose name appears in the recipient's domain, if any.
+      function senderForRecipient(to, senders) {
+        const domain = String(to || '').trim().toLowerCase().split('@')[1] || '';
+        return senders.find(address => domain.split('.').includes(address.split('@')[0]));
+      }
+      // The ze alias a message was addressed to, which a reply is sent from.
+      function replyAliasFor(toHeader, senders) {
+        const toText = String(toHeader || '').toLowerCase();
+        return senders.find(address => toText.includes(address)) ||
+          (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
+      }
       get('draft-to').addEventListener('change', () => {
         if (composeFromTouched) return;
-        const domain = get('draft-to').value.trim().toLowerCase().split('@')[1] || '';
-        const hit = zeSenders.find(address => domain.split('.').includes(address.split('@')[0]));
+        const hit = senderForRecipient(get('draft-to').value, zeSenders);
         if (hit) {
           get('draft-from').value = hit;
           syncCcDefault('draft-from', 'draft-cc', composeCcTouched);
@@ -668,9 +684,7 @@
             const isSend = composeMode === 'send';
             get('reply-review-warning').hidden = !isSend;
             replyConfirmButton.textContent = isSend ? '実際に送信する' : '送信をシミュレーション';
-            const toText = (message.to || '').toLowerCase();
-            const alias = zeSenders.find(address => toText.includes(address)) ||
-              (toText.match(/[a-z0-9][a-z0-9._-]*@ze\.gs/) || [''])[0];
+            const alias = replyAliasFor(message.to, zeSenders);
             get('reply-from').value = alias || accountEmail || '';
             replyCcTouched = false;
             syncCcDefault('reply-from', 'reply-cc', replyCcTouched);
@@ -1434,12 +1448,13 @@
       }
       // webmcp:helper:end
 
-      // Read-only WebMCP tools. They reuse the signed-in session and the
+      // WebMCP tools. The read tools reuse the signed-in session and the
       // existing gmail-gas read actions (search_threads, and the peek
       // actions peek_thread / peek_message, which do not mark mail
       // read unlike opening it on screen); they never send, reply or
       // change mail, and they do not change what the screen shows. Mail is text other people
-      // wrote, so every tool is marked as untrusted content.
+      // wrote, so every read tool is marked as untrusted content. The
+      // write tools come from createWebMcpWriteTools below.
       function createWebMcpTools() {
         const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
         // The user signed out or switched account while the request was in
@@ -1583,6 +1598,266 @@
               } catch (error) {
                 if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 return failure(error, 'the message');
+              }
+            },
+          },
+          // Write tools (send, reply, mark read); see createWebMcpWriteTools.
+          ...createWebMcpWriteTools(),
+        ];
+      }
+      // WebMCP write tools: send a new mail, reply to a mail, and mark a
+      // thread as read, through the same gmail-gas actions the screen
+      // uses. They work only while this page is signed in (Google or a
+      // share link) and act as that session. Right before every request,
+      // and again after every await before anything is returned or shown,
+      // each call checks that the page's session is still the one saved
+      // on this device, has not expired, and was not replaced by another
+      // sign-in (sessionEpoch). Otherwise it stops and returns an error.
+      function createWebMcpWriteTools() {
+        const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
+        const sessionEnded = { error: 'The sign-in changed or ended (signed out, switched account or expired). Nothing more was done. Sign in on the page again.' };
+        // A send whose request went out but whose outcome we cannot report.
+        const maybeSent = { error: 'The sign-in changed or ended while sending. The mail may already have been sent: do not send it again; check Gmail\'s Sent folder.' };
+        const unknownOutcome = { error: 'Could not confirm whether the mail was sent. Do not send it again; check Gmail\'s Sent folder.' };
+        const notSentCodes = ['confirmation_required', 'invalid_draft', 'busy', 'delivery_failed'];
+        const sessionChanged = () => Object.assign(new Error('session changed'), { sessionChanged: true });
+        // The session this page is signed in with, if it is still the one
+        // saved on this device and has not expired. Otherwise ''.
+        const liveSession = () => {
+          if (!detailSession) return '';
+          const stored = readStoredSession();
+          return stored && stored.sessionToken === detailSession ? detailSession : '';
+        };
+        const guard = () => {
+          const session = liveSession();
+          const epoch = sessionEpoch;
+          return { session, still: () => !!session && liveSession() === session && sessionEpoch === epoch };
+        };
+        // Every request goes through here: it is sent only while the
+        // session is unchanged, and with that session's token.
+        const request = (g, body) => g.still()
+          ? post({ ...body, sessionToken: g.session })
+          : Promise.reject(sessionChanged());
+        const codeOf = error => (error instanceof RequestFailure ? error.code : 'NETWORK');
+        const serverCode = result => (typeof result?.error === 'string' && /^[a-z_]{1,40}$/.test(result.error) ? ` (${result.error})` : '');
+        const text = value => (typeof value === 'string' ? value : '');
+        // Same rule as the browser's type="email" check on the form fields.
+        const EMAIL = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+        // undefined: leave it to the page's default. null: invalid.
+        const addressOf = (value, name, required) => {
+          if (value === undefined || value === null) return required ? null : undefined;
+          if (typeof value !== 'string') return null;
+          const address = value.trim();
+          if (!address) return required ? null : '';
+          return address.length <= 254 && EMAIL.test(address) ? address : null;
+        };
+        const badAddress = name => ({ error: `${name} must be one email address like "name@example.com".` });
+        const needConfirm = what => ({ error: `This ${what} real email. Set confirm: true once the user has approved the recipients and the text.` });
+        // Compose settings (mode and sender addresses) for this session:
+        // the screen's copy when it has one, otherwise compose_status.
+        const composeConfig = async g => {
+          if (composeSession === g.session && composeMode) {
+            return { mode: composeMode, account: accountEmail, senders: zeSenders.slice() };
+          }
+          const config = await request(g, { action: 'compose_status' });
+          if (!g.still()) throw sessionChanged();
+          if (config?.ok !== true || !['preview', 'send'].includes(config.mode)) return null;
+          return {
+            mode: config.mode,
+            account: text(config.account),
+            senders: Array.isArray(config.zeSenders) ? config.zeSenders.filter(a => typeof a === 'string') : [],
+          };
+        };
+        // Show the change in the list when it is on screen, the same
+        // fresh reload the list does on return. Forms are left alone so
+        // nothing the user is typing is lost.
+        const refreshList = g => {
+          if (!g.still() || list.hidden) return;
+          void loadList(listPage, listQuery, undefined, true);
+        };
+        // prepare -> confirm -> (poll), as the compose and reply screens do.
+        const deliver = async (g, prepare, confirm, mode) => {
+          const prepared = await request(g, prepare);
+          if (!g.still()) throw sessionChanged();
+          if (prepared?.ok !== true || prepared.mode !== mode || typeof prepared.confirmation !== 'string') {
+            return { refused: { error: `The mail was not accepted${serverCode(prepared)}. Nothing was sent. Check the fields and that the page is still signed in.` } };
+          }
+          let result;
+          try {
+            result = await request(g, { ...confirm, confirmation: prepared.confirmation });
+          } catch (error) {
+            if (error?.sessionChanged) throw error;
+            if (mode === 'send') return { refused: g.still() ? unknownOutcome : maybeSent };
+            throw error;
+          }
+          if (!g.still()) return { refused: mode === 'send' ? maybeSent : sessionEnded };
+          if (mode === 'preview') {
+            return result?.ok === true && result.mode === 'preview' && result.sent === false
+              ? { done: { ok: true, mode: 'preview', sent: false, note: 'This page is in preview mode: the mail was checked but NOT sent.' }, prepared }
+              : { refused: { error: `The check was not accepted${serverCode(result)}. Nothing was sent.` } };
+          }
+          if (result?.ok === true && result.mode === 'send' && result.sent === true) {
+            return { done: { ok: true, mode: 'send', sent: true, ...(result.duplicate ? { duplicate: true, note: 'Already sent before; not sent twice.' } : {}) }, prepared };
+          }
+          if (result?.ok === true && result.mode === 'send' && result.sent === 'pending' && typeof result.attempt === 'string') {
+            const outcome = await pollSendStatus(result.attempt, g.session, () => {}, g.still);
+            if (outcome === 'sent') return { done: { ok: true, mode: 'send', sent: true }, prepared };
+            if (outcome === 'failed') return { refused: { error: 'Sending failed. The mail was not sent.' } };
+            return { refused: outcome === 'stale' ? maybeSent : unknownOutcome };
+          }
+          if (notSentCodes.includes(result?.error)) {
+            return { refused: { error: `Not sent (${result.error}). Check the fields and try again.` } };
+          }
+          return { refused: unknownOutcome };
+        };
+        const failure = (error, what) => (error?.sessionChanged
+          ? sessionEnded
+          : { error: `Could not ${what} (${codeOf(error)}). Nothing was sent.` });
+        const sendAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
+
+        return [
+          {
+            name: 'send_mail',
+            description: 'Send a NEW email from the signed-in Gmail account, exactly like the page\'s compose screen. This sends real email to other people and cannot be undone, so only call it after the user has approved the recipient, subject and text, and set confirm: true. (If the page is in preview mode, the mail is only checked and not sent; the result says which.) One recipient, optional one CC. Leave from/cc out to use the page\'s defaults.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                to: { type: 'string', description: 'Recipient: one email address.' },
+                subject: { type: 'string', description: 'Subject (up to 160 characters).' },
+                message: { type: 'string', description: 'Plain-text body (up to 20,000 characters).' },
+                from: { type: 'string', description: 'Sender address. Leave out for the page\'s default sender.' },
+                cc: { type: 'string', description: 'One CC address. Leave out for the page\'s default, or "" for no CC.' },
+                confirm: { type: 'boolean', description: 'Must be true: the user approved sending this mail.' },
+              },
+              required: ['to', 'subject', 'message', 'confirm'],
+            },
+            annotations: sendAnnotations,
+            async execute(input = {}) {
+              const g = guard();
+              if (!g.session) return detailSession ? sessionEnded : notSignedIn;
+              const to = addressOf(input.to, 'to', true);
+              if (to === null) return badAddress('to');
+              const subject = text(input.subject).trim();
+              if (!subject) return { error: 'subject is required.' };
+              if (subject.length > 160) return { error: 'subject must be 160 characters or fewer.' };
+              const message = text(input.message);
+              if (!message.trim()) return { error: 'message is required.' };
+              if (message.length > 20000) return { error: 'message must be 20,000 characters or fewer.' };
+              const fromInput = addressOf(input.from, 'from', false);
+              if (fromInput === null) return badAddress('from');
+              const ccInput = addressOf(input.cc, 'cc', false);
+              if (ccInput === null) return badAddress('cc');
+              if (input.confirm !== true) return needConfirm('sends');
+              try {
+                const config = await composeConfig(g);
+                if (!config) return { error: 'Sending mail is not available for this account right now.' };
+                const from = fromInput || senderForRecipient(to, config.senders) || config.senders[0] || config.account || '';
+                const cc = ccInput !== undefined ? ccInput : ccDefaultFor(from);
+                const draft = { to, subject, message, from, cc };
+                const outcome = await deliver(g,
+                  { action: 'prepare_compose', ...draft },
+                  { action: 'confirm_compose', ...draft },
+                  config.mode);
+                if (outcome.refused) return outcome.refused;
+                refreshList(g);
+                return { ...outcome.done, mail: { to, from, ...(cc ? { cc } : {}), subject } };
+              } catch (error) {
+                return failure(error, 'send the mail');
+              }
+            },
+          },
+          {
+            name: 'reply_to_mail',
+            description: 'Reply to one email (message_id from get_thread or get_message) from the signed-in Gmail account, exactly like the page\'s reply screen; the app decides the reply address and subject, which the result shows. This sends real email to other people and cannot be undone, so only call it after the user has approved the reply text, and set confirm: true. (If the page is in preview mode, the reply is only checked and not sent; the result says which.) Leave from/cc out to use the page\'s defaults.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                message_id: { type: 'string', description: 'The message to reply to.' },
+                message: { type: 'string', description: 'Plain-text reply (up to 20,000 characters).' },
+                from: { type: 'string', description: 'Sender address. Leave out for the page\'s default (the alias the mail was sent to).' },
+                cc: { type: 'string', description: 'One CC address. Leave out for the page\'s default, or "" for no CC.' },
+                confirm: { type: 'boolean', description: 'Must be true: the user approved sending this reply.' },
+              },
+              required: ['message_id', 'message', 'confirm'],
+            },
+            annotations: { ...sendAnnotations, untrustedContentHint: true },
+            async execute(input = {}) {
+              const g = guard();
+              if (!g.session) return detailSession ? sessionEnded : notSignedIn;
+              const messageId = text(input.message_id).trim();
+              if (!messageId) return { error: 'message_id is required.' };
+              if (!/^[A-Za-z0-9_-]{1,100}$/.test(messageId)) return { error: 'message_id is not a valid message id.' };
+              const message = text(input.message);
+              if (!message.trim()) return { error: 'message is required.' };
+              if (message.length > 20000) return { error: 'message must be 20,000 characters or fewer.' };
+              const fromInput = addressOf(input.from, 'from', false);
+              if (fromInput === null) return badAddress('from');
+              const ccInput = addressOf(input.cc, 'cc', false);
+              if (ccInput === null) return badAddress('cc');
+              if (input.confirm !== true) return needConfirm('sends a');
+              try {
+                const config = await composeConfig(g);
+                if (!config) return { error: 'Replying is not available for this account right now.' };
+                let from = fromInput;
+                if (!from) {
+                  // The reply screen sends from the alias the mail was
+                  // addressed to. Peek, so the mail is not marked read.
+                  const original = await request(g, { action: 'peek_message', messageId });
+                  if (!g.still()) return sessionEnded;
+                  if (original?.ok !== true || !original.message) {
+                    return { error: original?.error === 'not_found' ? 'Message not found.' : 'Could not load the message to reply to.' };
+                  }
+                  from = replyAliasFor(original.message.to, config.senders) || config.account || '';
+                }
+                const cc = ccInput !== undefined ? ccInput : ccDefaultFor(from);
+                const fields = { messageId, message, from, cc };
+                const outcome = await deliver(g,
+                  { action: 'prepare_reply', ...fields },
+                  { action: 'confirm_reply', ...fields },
+                  config.mode);
+                if (outcome.refused) return outcome.refused;
+                const preview = outcome.prepared.preview || {};
+                refreshList(g);
+                return {
+                  ...outcome.done,
+                  reply: {
+                    message_id: messageId,
+                    to: text(preview.to).slice(0, 1000),
+                    from: text(preview.from) || from,
+                    ...(text(preview.cc) || cc ? { cc: text(preview.cc) || cc } : {}),
+                    subject: text(preview.subject).slice(0, 300),
+                  },
+                };
+              } catch (error) {
+                return failure(error, 'send the reply');
+              }
+            },
+          },
+          {
+            name: 'mark_thread_read',
+            description: 'Mark a mail thread (thread_id from search_mail) as read in Gmail, the same as opening it on the page. Returns no mail content; use get_thread to read it without marking it read.',
+            inputSchema: {
+              type: 'object',
+              properties: { thread_id: { type: 'string', description: 'thread_id from search_mail.' } },
+              required: ['thread_id'],
+            },
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+            async execute(input = {}) {
+              const g = guard();
+              if (!g.session) return detailSession ? sessionEnded : notSignedIn;
+              const threadId = text(input.thread_id).trim();
+              if (!threadId) return { error: 'thread_id is required.' };
+              if (!/^[A-Za-z0-9_-]{1,100}$/.test(threadId)) return { error: 'thread_id is not a valid thread id.' };
+              try {
+                const result = await request(g, { action: 'thread_detail', threadId });
+                if (!g.still()) return sessionEnded;
+                if (result?.ok !== true || !result.thread) {
+                  return { error: result?.error === 'not_found' ? 'Thread not found.' : 'Could not mark the thread as read.' };
+                }
+                refreshList(g);
+                return { ok: true, thread_id: threadId, marked_read: true };
+              } catch (error) {
+                return error?.sessionChanged ? sessionEnded : { error: `Could not mark the thread as read (${codeOf(error)}).` };
               }
             },
           },

@@ -1190,6 +1190,34 @@ for (const page of PAGES) {
     assert.equal((await mc2.tools[0].execute({})).error, 'The sign-in changed while searching (signed out or switched account). Search again.');
   });
 
+  test(`[${page.label}] WebMCP get_thread and get_message drop peek results when the sign-in changes mid-request`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });
+    await tick();
+    const tool = name => mc.tools.find(t => t.name === name);
+    app.responses.exchange_session = { ok: true, sessionToken: 'other-account-token', expiresAt: '2999-01-01T00:00:00.000Z' };
+
+    // The first account's peek is in flight when the user signs in as someone else.
+    app.responses.peek_thread = async body => {
+      assert.equal(body.sessionToken, 'stored-token');
+      await app.login({ credential: 'fictional-other-google-id' });
+      return { ok: true, thread: { id: 'first-account-thread', subject: 'first account mail', messages: [] } };
+    };
+    const thread = plain(await tool('get_thread').execute({ thread_id: 'first-account-thread' }));
+    assert.match(thread.error, /sign-in changed/);
+    assert.doesNotMatch(JSON.stringify(thread), /first account/);
+
+    // Same for a single message, and when the in-flight peek then fails.
+    app.responses.peek_message = async () => {
+      app.pagehide();
+      return { ok: true, message: { id: 'm1', subject: 'other account mail', from: 'A <a@example.test>', to: 'o@example.test', date: null, body: 'secret' } };
+    };
+    const message = plain(await tool('get_message').execute({ message_id: 'm1' }));
+    assert.match(message.error, /sign-in changed/);
+    assert.doesNotMatch(JSON.stringify(message), /secret/);
+    assert.match((await tool('get_message').execute({ message_id: 'm1' })).error, /Not signed in/);
+  });
+
   test(`[${page.label}] WebMCP tools stop working after leaving the page`, async () => {
     const mc = fakeModelContext();
     const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });

@@ -135,6 +135,10 @@ function harness(page, mode = 'preview', search = '', options = {}) {
       seen.push(body);
       if (options.requestFailure && body.action === 'search_threads') return options.requestFailure();
       if (responses[body.action] instanceof Error) throw responses[body.action];
+      if (typeof responses[body.action] === 'function') {
+        const value = await responses[body.action](body);
+        return { ok: true, json: async () => value };
+      }
       return { ok: true, json: async () => responses[body.action] };
     },
   });
@@ -1083,6 +1087,62 @@ for (const page of PAGES) {
     app.responses.search_threads = new Error('secret-token-in-message');
     const failed = await tool.execute({});
     assert.equal(failed.error, 'Could not load the search results (NETWORK).');
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results when the account switches mid-search`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    const fixture = app.responses.search_threads;
+    app.responses.exchange_session = { ok: true, sessionToken: 'other-account-token', expiresAt: '2999-01-01T00:00:00.000Z' };
+    app.responses.search_threads = async body => {
+      // The first account's search is in flight when the user signs in as someone else.
+      app.responses.search_threads = fixture;
+      assert.equal(body.sessionToken, 'stored-token');
+      await app.login({ credential: 'fictional-other-google-id' });
+      return { ok: true, page: 0, hasMore: false, threads: [{ threadId: 'first-account-thread', subject: 'first account mail' }] };
+    };
+    const result = plain(await tool.execute({ query: 'is:unread' }));
+    assert.deepEqual(result, { error: 'The sign-in changed while searching (signed out or switched account). Search again.' });
+    assert.doesNotMatch(JSON.stringify(result), /first account/);
+    // The next call runs under the new account.
+    const next = plain(await tool.execute({}));
+    assert.equal(next.threads[0].thread_id, 'threadfixture1');
+    assert.equal(app.seen.filter(x => x.action === 'search_threads').at(-1).sessionToken, 'other-account-token');
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results when signed in again mid-search with the same token`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc });
+    await app.login({ credential: 'fictional-google-id' });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    const fixture = app.responses.search_threads;
+    app.responses.search_threads = async () => {
+      app.responses.search_threads = fixture;
+      // exchange_session hands out the same fixture token again.
+      await app.login({ credential: 'fictional-google-id' });
+      return fixture;
+    };
+    assert.match((await tool.execute({})).error, /sign-in changed/);
+  });
+
+  test(`[${page.label}] WebMCP search_mail drops results and errors when signed out mid-search`, async () => {
+    const mc = fakeModelContext();
+    const app = harness(page, 'preview', '', { modelContext: mc, seed: storedSeed(page) });
+    await tick();
+    const tool = mc.tools.find(t => t.name === 'search_mail');
+    app.responses.search_threads = async () => { app.pagehide(); return { ok: true, page: 0, hasMore: false, threads: [{ threadId: 'x' }] }; };
+    assert.match((await tool.execute({})).error, /sign-in changed/);
+    assert.match((await tool.execute({})).error, /Not signed in/);
+
+    // Same when the in-flight request then fails: no raw error, just the session change.
+    const mc2 = fakeModelContext();
+    const app2 = harness(page, 'preview', '', { modelContext: mc2, seed: storedSeed(page) });
+    await tick();
+    app2.responses.search_threads = async () => { app2.pagehide(); throw new Error('secret-token-in-message'); };
+    assert.equal((await mc2.tools[0].execute({})).error, 'The sign-in changed while searching (signed out or switched account). Search again.');
   });
 
   test(`[${page.label}] WebMCP tools stop working after leaving the page`, async () => {

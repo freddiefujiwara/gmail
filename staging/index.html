@@ -558,6 +558,10 @@
       detailContent.hidden = true;
       replyReview.hidden = true;
       let detailSession;
+      // Bumped on every sign-in, sign-out and account switch, so a request
+      // that started under one session can tell the session changed even
+      // when a later sign-in happens to reuse the same token.
+      let sessionEpoch = 0;
       let preparedReply;
       let replyCcTouched = false;
       // GitHub Pages serves 404.html for app paths such as
@@ -631,6 +635,7 @@
       }
       function clearDetail() {
         detailSession = undefined;
+        sessionEpoch++;
         detail.hidden = true;
         detailContent.hidden = true;
         replyFields.disabled = false;
@@ -1225,6 +1230,7 @@
 
       async function enterSession(attempt, sessionToken, firstPage) {
         detailSession = sessionToken;
+        sessionEpoch++;
         gate.hidden = true;
         toolbar.hidden = false;
         get('share-open').hidden = false;
@@ -1457,6 +1463,9 @@
       // so an agent reading through them would change the mailbox.
       function createWebMcpTools() {
         const notSignedIn = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
+        // The user signed out or switched account while the request was in
+        // flight: never hand back the earlier account's mail.
+        const sessionChanged = { error: 'The sign-in changed while searching (signed out or switched account). Search again.' };
         const clip = (text, max) => {
           const value = typeof text === 'string' ? text : '';
           return value.length > max ? value.slice(0, max) + '…' : value;
@@ -1482,6 +1491,7 @@
             annotations,
             async execute(input = {}) {
               const current = detailSession;
+              const epoch = sessionEpoch;
               if (!current) return notSignedIn;
               const query = typeof input.query === 'string' ? input.query.slice(0, 500) : '';
               const pageNumber = Math.min(Math.max(Math.floor(Number(input.page)) || 0, 0), 100);
@@ -1489,6 +1499,7 @@
               const limit = Number.isFinite(n) && n > 0 ? Math.min(n, 25) : 20;
               try {
                 const result = await post({ action: 'search_threads', sessionToken: current, query, page: pageNumber });
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 if (result?.ok !== true || !Array.isArray(result.threads)) return { error: 'The search failed.' };
                 return {
                   query,
@@ -1507,6 +1518,7 @@
                   })),
                 };
               } catch (error) {
+                if (current !== detailSession || epoch !== sessionEpoch) return sessionChanged;
                 return failure(error, 'the search results');
               }
             },
